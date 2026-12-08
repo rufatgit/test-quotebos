@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useSearchParams, Link } from "react-router-dom";
 import api from "../api";
 import "../searchResults.css";
+import { getAuthorImageUrl } from "../utils/authorImage";
 
 function SearchResults() {
   const [searchParams] = useSearchParams();
@@ -87,9 +88,13 @@ function SearchResults() {
                 key={a.id}
               >
                 <img
-                  src={a.image_url || "/placeholder-author.png"}
+                  src={getAuthorImageUrl(a.image_url, 160, a.id)}
                   alt={a.name}
                   className="author-photo"
+                  width="50"
+                  height="50"
+                  loading="lazy"
+                  decoding="async"
                 />
                 <span>{a.name}</span>
               </Link>

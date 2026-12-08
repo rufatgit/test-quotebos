@@ -3,6 +3,7 @@ import api from "../api";
 import "../authors.css";
 import { Link } from "react-router-dom";
 import AddAuthorForm from "./AddAuthorForm";
+import { getAuthorImageUrl } from "../utils/authorImage";
 
 function AuthorsList({ searchQuery }) {
   const [authors, setAuthors] = useState([]);
@@ -53,9 +54,13 @@ function AuthorsList({ searchQuery }) {
             onClick={saveScroll}
           >
             <img
-              src={author.image_url || "/placeholder-author.png"}
+              src={getAuthorImageUrl(author.image_url, 160, author.id)}
               alt={author.name}
               className="author-photo"
+              width="50"
+              height="50"
+              loading="lazy"
+              decoding="async"
             />
             <span className="author-name">{author.name}</span>
           </Link>

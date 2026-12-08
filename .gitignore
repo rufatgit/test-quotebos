@@ -70,4 +70,13 @@ build/
 npm-debug.log*
 
 #Microsoft Word temporary lock file.
-~$*.docx 
+~$*.docx
+# Local portrait research and import staging
+/author-images/
+/batch_*_import_staging/
+/quotable-data/
+/prepare_batch_02_staging.py
+
+# Local backup and generated worker files
+*.backup
+*.pid

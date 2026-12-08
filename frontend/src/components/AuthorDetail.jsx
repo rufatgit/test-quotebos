@@ -2,6 +2,7 @@ import { useEffect, useState, useCallback } from "react";
 import { useParams } from "react-router-dom";
 import api from "../api";
 import "../authorDetail.css";
+import { getAuthorImageUrl } from "../utils/authorImage";
 
 function AuthorDetail() {
   const [author, setAuthor] = useState(null);
@@ -97,9 +98,12 @@ function AuthorDetail() {
   return (
     <div className="author-detail">
       <img
-        src={author.image_url || "/placeholder-author.png"}
+        src={getAuthorImageUrl(author.image_url, 800, author.id)}
         alt={author.name}
         className="author-detail-photo"
+        width="160"
+        height="160"
+        decoding="async"
       />
       <h1 className="author-detail-name">{author.name}</h1>
 
