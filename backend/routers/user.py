@@ -19,7 +19,11 @@ def signup(request: schemas.UserCreate, db: Session = Depends(get_db)):
         raise HTTPException(status_code=400, detail="Email already registered")
 
     hashed_pw = auth.hash_password(request.password)
-    new_user = models.User(email=request.email, hashed_password=hashed_pw)
+    new_user = models.User(
+        email=request.email,
+        hashed_password=hashed_pw,
+        role="user",
+    )
     db.add(new_user)
     db.commit()
     db.refresh(new_user)
@@ -37,3 +41,10 @@ def login(
 
     access_token = auth.create_access_token(data={"sub": user.email})
     return {"access_token": access_token, "token_type": "bearer"}
+
+
+@router.get("/me", response_model=schemas.DisplayUser)
+def get_me(
+    current_user: models.User = Depends(auth.get_current_user),
+):
+    return current_user

@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Link } from "react-router-dom";
 import api from "../api";
 
-const QuoteItem = ({ quoteItem, fetchQuotes, onAuthorClick }) => {
+const QuoteItem = ({ quoteItem, fetchQuotes, onAuthorClick, isAdmin }) => {
   const [isEditing, setIsEditing] = useState(false);
   const [editForm, setEditForm] = useState({
     quote: quoteItem.quote,
@@ -32,7 +32,7 @@ const QuoteItem = ({ quoteItem, fetchQuotes, onAuthorClick }) => {
 
   return (
     <div className="quote-card">
-      {isEditing ? (
+      {isAdmin && isEditing ? (
         <>
           <input
             value={editForm.quote}
@@ -62,10 +62,13 @@ const QuoteItem = ({ quoteItem, fetchQuotes, onAuthorClick }) => {
               {quoteItem.author}
             </Link>
           </p>
-          <div className="card-actions">
-            <button onClick={() => setIsEditing(true)}>Edit</button>
-            <button onClick={handleDelete}>Delete</button>
-          </div>
+
+          {isAdmin && (
+            <div className="card-actions">
+              <button onClick={() => setIsEditing(true)}>Edit</button>
+              <button onClick={handleDelete}>Delete</button>
+            </div>
+          )}
         </>
       )}
     </div>

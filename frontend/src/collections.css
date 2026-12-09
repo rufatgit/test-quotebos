@@ -1,3 +1,4 @@
+
 .collections-list {
   display: flex;
   flex-direction: column;
@@ -9,16 +10,27 @@
 
 .collection-row {
   display: flex;
-  flex-direction: column;
-  gap: 4px;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
   padding: 18px 8px;
   border-bottom: 1px solid #ddd;
-  text-decoration: none;
   color: inherit;
 }
 
 .collection-row:first-child {
   border-top: 1px solid #ddd;
+}
+
+.collection-link {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  gap: 4px;
+  text-decoration: none;
+  color: inherit;
 }
 
 .collection-title {
@@ -29,4 +41,34 @@
 .collection-description {
   font-size: 14px;
   color: #999;
+}
+
+.collection-admin-form {
+  width: 100%;
+  max-width: 700px;
+  margin: 0 auto 1rem;
+  padding: 1rem;
+}
+
+.collection-admin-form form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.collection-admin-form form > div {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.collection-admin-form input,
+.collection-admin-form textarea {
+  width: 100%;
+  padding: 8px;
+}
+
+.collection-admin-form textarea {
+  min-height: 80px;
+  resize: vertical;
 }

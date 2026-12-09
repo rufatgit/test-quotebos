@@ -3,7 +3,7 @@ import api from "../api";
 import AddQuoteForm from "./AddQuoteForm";
 import QuoteItem from "./QuoteItem";
 
-const Quotes = ({ searchQuery }) => {
+const Quotes = ({ searchQuery, isAdmin }) => {
   const [quotes, setQuotes] = useState([]);
   const [loading, setLoading] = useState(true);
 
@@ -52,16 +52,19 @@ const Quotes = ({ searchQuery }) => {
             quoteItem={q}
             fetchQuotes={() => fetchQuotes(searchQuery)}
             onAuthorClick={saveScroll}
+            isAdmin={isAdmin}
           />
         ))}
       </div>
 
-      <AddQuoteForm
-        addQuote={async (data) => {
-          await api.post("/quotes/", data);
-          fetchQuotes();
-        }}
-      />
+      {isAdmin && (
+        <AddQuoteForm
+          addQuote={async (data) => {
+            await api.post("/quotes/", data);
+            fetchQuotes(searchQuery);
+          }}
+        />
+      )}
     </div>
   );
 };

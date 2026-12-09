@@ -33,3 +33,48 @@
   text-align: center;
   padding: 2rem;
 }
+
+
+
+.collection-quote-admin {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-bottom: 2rem;
+  padding: 1rem;
+  border: 1px solid #ddd;
+  border-radius: 8px;
+  text-align: left;
+}
+
+.collection-quote-admin h3 {
+  margin: 0;
+  font-size: 18px;
+}
+
+.collection-quote-admin form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.collection-quote-admin select {
+  width: 100%;
+  min-width: 0;
+  padding: 10px;
+}
+
+.collection-quote-admin button,
+.collection-quote-card button {
+  padding: 9px 14px;
+  cursor: pointer;
+}
+
+.collection-quote-admin button:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.collection-quote-card button {
+  margin-top: 12px;
+}

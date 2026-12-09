@@ -2,7 +2,7 @@ from fastapi import APIRouter, HTTPException, status
 from sqlalchemy.orm import Session
 from fastapi.params import Depends
 from database import get_db
-import models
+import models, auth
 from typing import List
 import schemas
 
@@ -18,7 +18,11 @@ def authors(db: Session = Depends(get_db)):
 @router.post(
     "/", status_code=status.HTTP_201_CREATED, response_model=schemas.DisplayAuthor
 )
-def add(request: schemas.Author, db: Session = Depends(get_db)):
+def add(
+    request: schemas.Author,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(auth.get_current_admin),
+):
     new_author = models.Author(
         name=request.name,
         image_url=request.image_url,
@@ -34,7 +38,12 @@ def add(request: schemas.Author, db: Session = Depends(get_db)):
 
 
 @router.put("/{id}", status_code=status.HTTP_202_ACCEPTED)
-def update(id: int, request: schemas.Author, db: Session = Depends(get_db)):
+def update(
+    id: int,
+    request: schemas.Author,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(auth.get_current_admin),
+):
     author_query = db.query(models.Author).filter(models.Author.id == id)
     author_data = author_query.first()
 
@@ -50,7 +59,11 @@ def update(id: int, request: schemas.Author, db: Session = Depends(get_db)):
 
 
 @router.delete("/{id}")
-def delete(id: int, db: Session = Depends(get_db)):
+def delete(
+    id: int,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(auth.get_current_admin),
+):
     author = db.query(models.Author).filter(models.Author.id == id).first()
     if not author:
         raise HTTPException(status_code=404, detail="Author not found")

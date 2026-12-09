@@ -68,7 +68,7 @@ def search_quotes(q: str, db: Session = Depends(get_db)):
 def add(
     request: schemas.Quote,
     db: Session = Depends(get_db),
-    current_user: models.User = Depends(auth.get_current_user),
+    current_user: models.User = Depends(auth.get_current_admin),
 ):
     author_obj = (
         db.query(models.Author).filter(models.Author.name == request.author).first()
@@ -90,7 +90,12 @@ def add(
 # 2. Find or create the author — takes the author name from the request (e.g. "Marcus Aurelius"), checks if an Author row with that name already exists in the Author table. If yes, uses it. If no, creates a new Author row.
 # 3. Update the quote — sets the quote's text to the new value, and sets author_id to point to the correct Author row.
 @router.put("/{id}", status_code=status.HTTP_202_ACCEPTED)
-def update(id: int, request: schemas.Quote, db: Session = Depends(get_db)):
+def update(
+    id: int,
+    request: schemas.Quote,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(auth.get_current_admin),
+):
     quote_data = db.query(models.Quote).filter(models.Quote.id == id).first()
 
     if not quote_data:
@@ -122,7 +127,11 @@ def update(id: int, request: schemas.Quote, db: Session = Depends(get_db)):
 
 
 @router.delete("/{id}")
-def delete(id: int, db: Session = Depends(get_db)):
+def delete(
+    id: int,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(auth.get_current_admin),
+):
     quote = db.query(models.Quote).filter(models.Quote.id == id).first()
     if not quote:
         raise HTTPException(status_code=404, detail="Quote not found")

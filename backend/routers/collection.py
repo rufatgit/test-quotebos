@@ -2,7 +2,7 @@ from fastapi import APIRouter, HTTPException, status
 from sqlalchemy.orm import Session
 from fastapi.params import Depends
 from database import get_db
-import models
+import models, auth
 from typing import List
 import schemas
 
@@ -42,7 +42,11 @@ def get_collection(id: int, db: Session = Depends(get_db)):
 @router.post(
     "/", status_code=status.HTTP_201_CREATED, response_model=schemas.DisplayCollection
 )
-def add(request: schemas.Collection, db: Session = Depends(get_db)):
+def add(
+    request: schemas.Collection,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(auth.get_current_admin),
+):
     new_collection = models.Collection(
         title=request.title, description=request.description
     )
@@ -54,7 +58,10 @@ def add(request: schemas.Collection, db: Session = Depends(get_db)):
 
 @router.post("/{collection_id}/quotes/{quote_id}", status_code=status.HTTP_200_OK)
 def add_quote_to_collection(
-    collection_id: int, quote_id: int, db: Session = Depends(get_db)
+    collection_id: int,
+    quote_id: int,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(auth.get_current_admin),
 ):
     collection = (
         db.query(models.Collection)
@@ -79,7 +86,10 @@ def add_quote_to_collection(
 
 @router.delete("/{collection_id}/quotes/{quote_id}", status_code=status.HTTP_200_OK)
 def remove_quote_from_collection(
-    collection_id: int, quote_id: int, db: Session = Depends(get_db)
+    collection_id: int,
+    quote_id: int,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(auth.get_current_admin),
 ):
     collection = (
         db.query(models.Collection)
@@ -103,7 +113,11 @@ def remove_quote_from_collection(
 
 
 @router.delete("/{id}", status_code=status.HTTP_200_OK)
-def delete_collection(id: int, db: Session = Depends(get_db)):
+def delete_collection(
+    id: int,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(auth.get_current_admin),
+):
     collection = db.query(models.Collection).filter(models.Collection.id == id).first()
     if not collection:
         raise HTTPException(status_code=404, detail="Collection not found")

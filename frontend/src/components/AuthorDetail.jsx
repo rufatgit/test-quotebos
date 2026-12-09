@@ -4,7 +4,7 @@ import api from "../api";
 import "../authorDetail.css";
 import { getAuthorImageUrl } from "../utils/authorImage";
 
-function AuthorDetail() {
+function AuthorDetail({ isAdmin }) {
   const [author, setAuthor] = useState(null);
   const [isEditing, setIsEditing] = useState(false);
   const [editForm, setEditForm] = useState({
@@ -15,34 +15,50 @@ function AuthorDetail() {
     died: "",
     profession: "",
   });
+
   const { id } = useParams();
 
   const fetchAuthor = useCallback(async () => {
-    try {
-      const response = await api.get(`/authors/${id}`);
-      setAuthor(response.data);
-      setEditForm({
-        name: response.data.name || "",
-        image_url: response.data.image_url || "",
-        bio: response.data.bio || "",
-        born: response.data.born || "",
-        died: response.data.died || "",
-        profession: response.data.profession || "",
-      });
-    } catch (error) {
-      console.error("Error fetching author", error);
-    }
+    const response = await api.get(`/authors/${id}`);
+    return response.data;
   }, [id]);
 
+  const applyAuthor = (data) => {
+    setAuthor(data);
+    setEditForm({
+      name: data.name || "",
+      image_url: data.image_url || "",
+      bio: data.bio || "",
+      born: data.born || "",
+      died: data.died || "",
+      profession: data.profession || "",
+    });
+  };
+
   useEffect(() => {
-    fetchAuthor();
+    let active = true;
+
+    fetchAuthor()
+      .then((data) => {
+        if (active) applyAuthor(data);
+      })
+      .catch((error) => {
+        if (active) console.error("Error fetching author", error);
+      });
+
+    return () => {
+      active = false;
+    };
   }, [fetchAuthor]);
 
   const handleUpdate = async () => {
+    if (!isAdmin) return;
+
     try {
       await api.put(`/authors/${id}`, editForm);
       setIsEditing(false);
-      await fetchAuthor();
+      const data = await fetchAuthor();
+      applyAuthor(data);
     } catch (error) {
       console.error("Error updating author", error);
     }
@@ -50,7 +66,7 @@ function AuthorDetail() {
 
   if (!author) return <div className="author-detail-loading">Loading...</div>;
 
-  if (isEditing) {
+  if (isAdmin && isEditing) {
     return (
       <div className="author-detail">
         <input
@@ -119,9 +135,11 @@ function AuthorDetail() {
 
       {author.bio && <p className="author-detail-bio">{author.bio}</p>}
 
-      <div className="author-detail-actions">
-        <button onClick={() => setIsEditing(true)}>Edit</button>
-      </div>
+      {isAdmin && (
+        <div className="author-detail-actions">
+          <button onClick={() => setIsEditing(true)}>Edit</button>
+        </div>
+      )}
     </div>
   );
 }
