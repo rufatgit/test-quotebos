@@ -21,6 +21,8 @@ import models
 
 RUNTIME_ROLE = "quotivus_runtime"
 MIGRATION_ROLE = "quotivus_migrator"
+# Credentials used only by the disposable PostgreSQL integration-test cluster.
+TEST_ROLE_PASSWORD = "quotivus-test-role-password"
 EXPECTED_TABLES = {
     "Author": {"SELECT", "INSERT", "UPDATE", "DELETE"},
     "Quote": {"SELECT", "INSERT", "UPDATE", "DELETE"},
@@ -87,12 +89,14 @@ def _create_database(admin_url, *, with_runtime=True):
         with engine.connect() as connection:
             connection.exec_driver_sql(
                 f"CREATE ROLE {MIGRATION_ROLE} LOGIN INHERIT NOSUPERUSER "
-                "NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS"
+                f"NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS "
+                f"PASSWORD '{TEST_ROLE_PASSWORD}'"
             )
             if with_runtime:
                 connection.exec_driver_sql(
                     f"CREATE ROLE {RUNTIME_ROLE} LOGIN INHERIT NOSUPERUSER "
-                    "NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS"
+                    f"NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS "
+                    f"PASSWORD '{TEST_ROLE_PASSWORD}'"
                 )
             connection.exec_driver_sql(
                 f'CREATE DATABASE "{name}" OWNER {MIGRATION_ROLE}'
@@ -142,13 +146,17 @@ def pg_database_without_runtime(postgres_admin_url):
 
 
 def _database_url(admin_url: URL, name: str, role: str) -> URL:
-    return admin_url.set(database=name, username=role, password=None)
+    return admin_url.set(
+        database=name, username=role, password=TEST_ROLE_PASSWORD
+    )
 
 
 def _migration_config(monkeypatch, backend_dir: Path, database_url: URL) -> Config:
     rendered = database_url.render_as_string(hide_password=False)
     monkeypatch.setenv("DATABASE_URL", rendered)
-    runtime_url = database_url.set(username=RUNTIME_ROLE, password=None)
+    runtime_url = database_url.set(
+        username=RUNTIME_ROLE, password=TEST_ROLE_PASSWORD
+    )
     monkeypatch.setenv(
         "API_DATABASE_URL", runtime_url.render_as_string(hide_password=False)
     )
