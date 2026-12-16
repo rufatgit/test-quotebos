@@ -1,5 +1,5 @@
-from sqlalchemy import Column, Integer, String, ForeignKey, Table
-from database import Base
+from sqlalchemy import Column, Integer, String, ForeignKey, Table, BigInteger, Index, DateTime
+from base import Base
 from sqlalchemy.orm import relationship
 
 # this model file is used for creating table inside of database
@@ -44,6 +44,9 @@ class Author(Base):
     born = Column(String, nullable=True)
     died = Column(String, nullable=True)
     profession = Column(String, nullable=True)
+    image_credit = Column(String, nullable=True)
+    image_license = Column(String, nullable=True)
+    image_source_url = Column(String, nullable=True)
     quotes = relationship("Quote", back_populates="author_obj")
 
 
@@ -52,4 +55,34 @@ class User(Base):
     id = Column(Integer, primary_key=True, index=True)
     email = Column(String, unique=True, index=True)
     hashed_password = Column(String)
-    role = Column(String, nullable=False, default="user", server_default="user")
+    role = Column(String, nullable=False, server_default="user")
+
+
+class AuthRateLimit(Base):
+    __tablename__ = "auth_rate_limits"
+    scope = Column(String(16), primary_key=True)
+    key_hash = Column(String(64), primary_key=True)
+    window_started_at = Column(BigInteger, nullable=False)
+    attempts = Column(Integer, nullable=False)
+    blocked_until = Column(BigInteger, nullable=True)
+    expires_at = Column(BigInteger, nullable=False)
+
+    __table_args__ = (Index("ix_auth_rate_limits_expires_at", "expires_at"),)
+
+
+class AuthSession(Base):
+    __tablename__ = "auth_sessions"
+    token_hash = Column(String(64), primary_key=True)
+    user_id = Column(Integer, ForeignKey("User.id", ondelete="CASCADE"), nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False)
+    last_activity_at = Column(DateTime(timezone=True), nullable=False)
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+    revoked_at = Column(DateTime(timezone=True), nullable=True)
+    csrf_token_hash = Column(String(64), nullable=False)
+
+    __table_args__ = (
+        Index("ix_auth_sessions_user_id", "user_id"),
+        Index("ix_auth_sessions_expires_at", "expires_at"),
+        Index("ix_auth_sessions_activity", "last_activity_at"),
+        Index("ix_auth_sessions_active_user", "user_id", "revoked_at", "expires_at"),
+    )

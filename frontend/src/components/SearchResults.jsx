@@ -28,7 +28,6 @@ function SearchResults() {
         setAuthors(authorsRes.data);
         setCollections(collectionsRes.data);
       } catch (error) {
-        console.error("Error fetching search results", error);
       }
     };
 

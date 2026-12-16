@@ -28,7 +28,6 @@ function CollectionDetail({ isAdmin }) {
       })
       .catch((error) => {
         if (active) {
-          console.error("Error fetching collection", error);
           setError(
             error.response?.data?.detail || "Could not load this collection.",
           );
@@ -57,7 +56,6 @@ function CollectionDetail({ isAdmin }) {
         }
       } catch (error) {
         if (active) {
-          console.error("Error fetching available quotes", error);
           setError("Could not load available quotes.");
         }
       }
@@ -89,7 +87,6 @@ function CollectionDetail({ isAdmin }) {
       setCollection(updatedCollection);
       setSelectedQuoteId("");
     } catch (error) {
-      console.error("Error adding quote", error);
       setError(error.response?.data?.detail || "Could not add quote.");
     } finally {
       setSubmitting(false);
@@ -112,7 +109,6 @@ function CollectionDetail({ isAdmin }) {
       const updatedCollection = await fetchCollection();
       setCollection(updatedCollection);
     } catch (error) {
-      console.error("Error removing quote", error);
       setError(error.response?.data?.detail || "Could not remove quote.");
     } finally {
       setRemovingQuoteId(null);

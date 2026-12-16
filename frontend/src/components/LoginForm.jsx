@@ -21,11 +21,15 @@ function LoginForm({ onLoginSuccess, onClose, onSwitchToSignup }) {
         headers: { "Content-Type": "application/x-www-form-urlencoded" },
       });
 
-      localStorage.setItem("token", response.data.access_token);
-      onLoginSuccess();
+      await onLoginSuccess(response.data);
     } catch (err) {
-      setError("Invalid email or password");
-      console.error("Login error", err);
+      setError(
+        err.response?.status === 429
+          ? "Too many attempts. Please wait before trying again."
+          : err.response?.status === 503
+            ? "Authentication is temporarily unavailable. Please try again."
+            : "Invalid email or password",
+      );
     }
   };
 

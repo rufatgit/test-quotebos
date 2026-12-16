@@ -1,9 +1,23 @@
 {$SITE_ADDRESS} {
         log {
-                format console
+                format filter {
+                        wrap console
+                        request>headers>Cookie delete
+                        request>headers>Authorization delete
+                        request>headers>X-Csrf-Token delete
+                        resp_headers>Set-Cookie delete
+                }
         }
 
         encode gzip
+
+        header {
+                Strict-Transport-Security "max-age=31536000"
+                X-Content-Type-Options nosniff
+                X-Frame-Options DENY
+                Referrer-Policy strict-origin-when-cross-origin
+                Content-Security-Policy "base-uri 'self'; object-src 'none'; frame-ancestors 'none'"
+        }
 
         handle_path /api/* {
                 reverse_proxy backend:8000
@@ -20,4 +34,9 @@
                 try_files {path} /index.html
                 file_server
         }
+}
+
+# Container-local readiness endpoint. It is not published to the host.
+http://127.0.0.1:8080 {
+        respond /healthz "ok" 200
 }

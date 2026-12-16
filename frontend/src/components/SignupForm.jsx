@@ -15,12 +15,15 @@ function SignupForm({ onSignupSuccess, onClose }) {
       await api.post("/users/signup", { email, password });
       onSignupSuccess();
     } catch (err) {
-      if (err.response && err.response.status === 400) {
-        setError("Email already registered");
+      if (err.response?.status === 429) {
+        setError("Too many signup attempts. Please wait before trying again.");
+      } else if (err.response?.status === 503) {
+        setError("Signup is temporarily unavailable. Please try again.");
+      } else if (err.response?.status === 422) {
+        setError("Check the email address and use a password of 15–128 characters.");
       } else {
         setError("Something went wrong. Please try again.");
       }
-      console.error("Signup error", err);
     }
   };
 
@@ -47,6 +50,7 @@ function SignupForm({ onSignupSuccess, onClose }) {
             onChange={(e) => setPassword(e.target.value)}
             required
           />
+          <small>Use at least 15 characters.</small>
           {error && <p className="login-error">{error}</p>}
           <button type="submit">Sign Up</button>
         </form>

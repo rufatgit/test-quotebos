@@ -13,7 +13,6 @@ const Quotes = ({ searchQuery, isAdmin }) => {
       const response = await api.get(url);
       setQuotes(response.data);
     } catch (error) {
-      console.error("Error fetching quotes", error);
     } finally {
       setLoading(false);
     }

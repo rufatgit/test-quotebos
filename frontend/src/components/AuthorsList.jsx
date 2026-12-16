@@ -26,7 +26,6 @@ function AuthorsList({ searchQuery, isAdmin }) {
         if (active) setAuthors(data);
       })
       .catch((error) => {
-        if (active) console.error("Error fetching authors", error);
       })
       .finally(() => {
         if (active) setLoading(false);

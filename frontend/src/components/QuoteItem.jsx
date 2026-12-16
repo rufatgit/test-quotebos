@@ -15,7 +15,6 @@ const QuoteItem = ({ quoteItem, fetchQuotes, onAuthorClick, isAdmin }) => {
       setIsEditing(false);
       await fetchQuotes();
     } catch (error) {
-      console.error("Error updating quote", error);
     }
   };
 
@@ -25,7 +24,6 @@ const QuoteItem = ({ quoteItem, fetchQuotes, onAuthorClick, isAdmin }) => {
         await api.delete(`/quotes/${quoteItem.id}`);
         await fetchQuotes();
       } catch (error) {
-        console.error("Error deleting quote", error);
       }
     }
   };

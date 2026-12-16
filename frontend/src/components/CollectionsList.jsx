@@ -34,7 +34,6 @@ function CollectionsList({ searchQuery, isAdmin }) {
         })
         .catch((error) => {
           if (active) {
-            console.error("Error fetching collections", error);
             setError("Could not load collections.");
           }
         })
@@ -89,7 +88,6 @@ function CollectionsList({ searchQuery, isAdmin }) {
       const updatedCollections = await fetchCollections();
       setCollections(updatedCollections);
     } catch (error) {
-      console.error("Error creating collection", error);
       setError(error.response?.data?.detail || "Could not create collection.");
     } finally {
       setSubmitting(false);
@@ -112,7 +110,6 @@ function CollectionsList({ searchQuery, isAdmin }) {
       const updatedCollections = await fetchCollections();
       setCollections(updatedCollections);
     } catch (error) {
-      console.error("Error deleting collection", error);
       setError(error.response?.data?.detail || "Could not delete collection.");
     } finally {
       setDeletingCollectionId(null);

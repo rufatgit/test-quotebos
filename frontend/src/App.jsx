@@ -4,7 +4,7 @@ import Navbar from "./components/Navbar";
 import QuoteList from "./components/Quotes";
 import { useEffect, useState } from "react";
 import { Routes, Route } from "react-router-dom";
-import api from "./api";
+import api, { clearCsrfToken, logoutSession, refreshCsrfToken } from "./api";
 import AuthorsList from "./components/AuthorsList";
 import AuthorDetail from "./components/AuthorDetail";
 import CollectionsList from "./components/CollectionsList";
@@ -16,35 +16,35 @@ import SearchResults from "./components/SearchResults";
 
 const App = () => {
   const [searchQuery, setSearchQuery] = useState("");
-  const [isLoggedIn, setIsLoggedIn] = useState(() => {
-    return !!localStorage.getItem("token");
-  });
+  const [isLoggedIn, setIsLoggedIn] = useState(false);
   const [currentUser, setCurrentUser] = useState(null);
 
   const [showLogin, setShowLogin] = useState(false);
   const [showSignup, setShowSignup] = useState(false);
 
-  // Retrieve the current user's role when the app loads.
+  // The HttpOnly cookie restores authentication; no browser storage is used.
   useEffect(() => {
     let cancelled = false;
+    // Remove credentials left by the former JWT build; this never reads or
+    // reuses the value and no longer stores authentication in browser storage.
+    try {
+      window.localStorage.removeItem("token");
+    } catch {
+      // Storage may be unavailable in hardened or privacy-restricted browsers.
+    }
 
     const loadCurrentUser = async () => {
-      const token = localStorage.getItem("token");
-
-      if (!token) return;
-
       try {
         const response = await api.get("/users/me");
+        await refreshCsrfToken();
 
         if (!cancelled) {
           setCurrentUser(response.data);
           setIsLoggedIn(true);
         }
       } catch (error) {
-        console.error("Error retrieving current user", error);
-
         if (!cancelled && error.response?.status === 401) {
-          localStorage.removeItem("token");
+          clearCsrfToken();
           setCurrentUser(null);
           setIsLoggedIn(false);
         }
@@ -53,8 +53,18 @@ const App = () => {
 
     loadCurrentUser();
 
+    const handleUnauthorized = () => {
+      if (!cancelled) {
+        setCurrentUser(null);
+        setIsLoggedIn(false);
+        clearCsrfToken();
+      }
+    };
+    window.addEventListener("quotivus:unauthorized", handleUnauthorized);
+
     return () => {
       cancelled = true;
+      window.removeEventListener("quotivus:unauthorized", handleUnauthorized);
     };
   }, []);
 
@@ -64,11 +74,11 @@ const App = () => {
   const handleLoginSuccess = async () => {
     try {
       const response = await api.get("/users/me");
+      await refreshCsrfToken();
       setCurrentUser(response.data);
       setIsLoggedIn(true);
       setShowLogin(false);
-    } catch (error) {
-      console.error("Error retrieving user after login", error);
+    } catch {
       setCurrentUser(null);
     }
   };
@@ -78,10 +88,15 @@ const App = () => {
     setShowLogin(true);
   };
 
-  const handleLogout = () => {
-    localStorage.removeItem("token");
-    setCurrentUser(null);
-    setIsLoggedIn(false);
+  const handleLogout = async () => {
+    try {
+      await logoutSession();
+      clearCsrfToken();
+      setCurrentUser(null);
+      setIsLoggedIn(false);
+    } catch {
+      // Do not surface credential-bearing transport errors in the UI or logs.
+    }
   };
 
   return (

@@ -14,7 +14,6 @@ function QuoteOfTheDay() {
         const response = await api.get("/quotes/quote-of-the-day");
         setQuote(response.data);
       } catch (error) {
-        console.error("Error fetching quote of the day", error);
       }
     };
 
@@ -25,7 +24,6 @@ function QuoteOfTheDay() {
         );
         setHistory(response.data);
       } catch (error) {
-        console.error("Error fetching quote history", error);
       }
     };
 

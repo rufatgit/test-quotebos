@@ -1,5 +1,5 @@
 # pydantic models here
-from pydantic import BaseModel
+from pydantic import BaseModel, EmailStr, field_validator
 from typing import Optional, List
 
 # this model is used for data validation
@@ -76,8 +76,24 @@ class DisplayCollectionWithQuotes(BaseModel):
 
 
 class UserCreate(BaseModel):
-    email: str
+    email: EmailStr
     password: str
+
+    @field_validator("email")
+    @classmethod
+    def limit_email_length(cls, value):
+        normalized = str(value).strip().casefold()
+        if not normalized or len(normalized) > 254:
+            raise ValueError("Email address is invalid")
+        return normalized
+
+    @field_validator("password")
+    @classmethod
+    def validate_password(cls, value):
+        import auth
+
+        auth.validate_new_password(value)
+        return value
 
 
 class UserLogin(BaseModel):
@@ -94,6 +110,9 @@ class DisplayUser(BaseModel):
         from_attributes = True
 
 
-class Token(BaseModel):
-    access_token: str
-    token_type: str
+class SignupResult(BaseModel):
+    message: str
+
+
+class CsrfToken(BaseModel):
+    csrf_token: str

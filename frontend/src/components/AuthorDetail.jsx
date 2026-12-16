@@ -43,7 +43,6 @@ function AuthorDetail({ isAdmin }) {
         if (active) applyAuthor(data);
       })
       .catch((error) => {
-        if (active) console.error("Error fetching author", error);
       });
 
     return () => {
@@ -60,7 +59,6 @@ function AuthorDetail({ isAdmin }) {
       const data = await fetchAuthor();
       applyAuthor(data);
     } catch (error) {
-      console.error("Error updating author", error);
     }
   };
 
