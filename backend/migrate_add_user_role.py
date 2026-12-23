@@ -1,3 +1,8 @@
+"""Historical one-off migration; do not use for new deployments.
+
+New schema changes must use the reviewed Alembic migration workflow.
+"""
+
 from sqlalchemy import inspect, text
 
 from database import engine

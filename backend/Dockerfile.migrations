@@ -1,13 +1,31 @@
-FROM python:3.14.4-slim
+FROM python:3.14.4-slim@sha256:2ca02f32b4d9d893863367ce07ec1972819f476dd38d8612f2a9cb6a41cbb727
+
+ARG APP_UID=10001
+ARG APP_GID=10001
+
+RUN groupadd --system --gid "${APP_GID}" quotivus \
+    && useradd --system --uid "${APP_UID}" --gid quotivus \
+       --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin quotivus
 
 WORKDIR /app
+ENV PYTHONPATH=/app \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    TMPDIR=/tmp
 
-ENV PYTHONPATH=/app
+COPY requirements-migrations.lock /tmp/requirements-migrations.lock
+RUN pip install --no-cache-dir --no-deps --require-hashes \
+       -r /tmp/requirements-migrations.lock \
+    && pip check \
+    && rm /tmp/requirements-migrations.lock
 
-COPY requirements.txt requirements-migrations.txt ./
-RUN pip install --no-cache-dir -r requirements-migrations.txt
+COPY --chown=0:0 alembic.ini base.py database_identity.py models.py ./
+COPY --chown=0:0 alembic/env.py ./alembic/env.py
+COPY --chown=0:0 alembic/versions/ ./alembic/versions/
 
-COPY . .
+RUN chown -R root:root /app && chmod -R a-w /app
+
+USER ${APP_UID}:${APP_GID}
 
 ENTRYPOINT ["python", "-m", "alembic"]
 CMD ["upgrade", "head"]

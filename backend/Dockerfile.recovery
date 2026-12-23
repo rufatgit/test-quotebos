@@ -1,0 +1,40 @@
+ARG PYTHON_BASE_IMAGE
+FROM ${PYTHON_BASE_IMAGE}
+
+ARG APP_UID=10001
+ARG APP_GID=10001
+
+RUN groupadd --system --gid "${APP_GID}" quotivus \
+    && useradd --system --uid "${APP_UID}" --gid quotivus \
+       --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin quotivus
+
+ARG RECOVERY_SOURCE_REVISION
+RUN test -n "${RECOVERY_SOURCE_REVISION}"
+
+LABEL org.opencontainers.image.title="Quotivus Authentication Recovery API" \
+      org.opencontainers.image.revision="${RECOVERY_SOURCE_REVISION}" \
+      io.quotivus.artifact="authentication-recovery"
+
+WORKDIR /app
+ENV PYTHONPATH=/app \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    TMPDIR=/tmp
+
+COPY requirements-recovery.lock /tmp/requirements-recovery.lock
+RUN pip install --no-cache-dir --no-deps --require-hashes -r /tmp/requirements-recovery.lock \
+    && pip check \
+    && rm /tmp/requirements-recovery.lock
+
+COPY --chown=0:0 main.py auth.py base.py database.py database_identity.py models.py \
+     rate_limit.py recovery.py schemas.py session_config.py ./
+COPY --chown=0:0 routers/ ./routers/
+
+# Runtime code is read-only. The Compose overlay supplies a private writable
+# tmpfs at /tmp; no application state is written into the image filesystem.
+RUN chown -R root:root /app && chmod -R a-w /app
+
+USER ${APP_UID}:${APP_GID}
+
+EXPOSE 8000
+CMD ["uvicorn", "recovery:app", "--host", "0.0.0.0", "--port", "8000", "--no-proxy-headers"]

@@ -21,6 +21,7 @@ import models
 
 RUNTIME_ROLE = "quotivus_runtime"
 MIGRATION_ROLE = "quotivus_migrator"
+MEMBERSHIP_ROLE = "quotivus_acl_test_membership_parent"
 # Credentials used only by the disposable PostgreSQL integration-test cluster.
 TEST_ROLE_PASSWORD = "quotivus-test-role-password"
 EXPECTED_TABLES = {
@@ -75,8 +76,27 @@ def _drop_test_roles(admin_url):
     engine = _admin_engine(admin_url)
     try:
         with engine.connect() as connection:
+            existing_roles = set(
+                connection.execute(
+                    text(
+                        "SELECT rolname FROM pg_roles WHERE rolname IN "
+                        "(:runtime_role, :migration_role, :membership_role)"
+                    ),
+                    {
+                        "runtime_role": RUNTIME_ROLE,
+                        "migration_role": MIGRATION_ROLE,
+                        "membership_role": MEMBERSHIP_ROLE,
+                    },
+                ).scalars()
+            )
+            member_roles = sorted(existing_roles & {RUNTIME_ROLE, MIGRATION_ROLE})
+            if MEMBERSHIP_ROLE in existing_roles and member_roles:
+                connection.exec_driver_sql(
+                    f"REVOKE {MEMBERSHIP_ROLE} FROM {', '.join(member_roles)}"
+                )
             connection.exec_driver_sql(f"DROP ROLE IF EXISTS {RUNTIME_ROLE}")
             connection.exec_driver_sql(f"DROP ROLE IF EXISTS {MIGRATION_ROLE}")
+            connection.exec_driver_sql(f"DROP ROLE IF EXISTS {MEMBERSHIP_ROLE}")
     finally:
         engine.dispose()
 
@@ -171,6 +191,44 @@ def _admin_connection(postgres_admin_url, database):
     return create_engine(postgres_admin_url.set(database=database))
 
 
+def _grant_membership(postgres_admin_url, database, member_role, *, inherit, set_role):
+    engine = _admin_connection(postgres_admin_url, database)
+    try:
+        with engine.begin() as connection:
+            connection.exec_driver_sql(
+                f"CREATE ROLE {MEMBERSHIP_ROLE} NOLOGIN INHERIT "
+                "NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS"
+            )
+            connection.exec_driver_sql(
+                f"GRANT {MEMBERSHIP_ROLE} TO {member_role} "
+                f"WITH INHERIT {'TRUE' if inherit else 'FALSE'}, "
+                f"SET {'TRUE' if set_role else 'FALSE'}"
+            )
+    finally:
+        engine.dispose()
+
+
+def _assert_no_migration_objects(postgres_admin_url, database):
+    engine = _admin_connection(postgres_admin_url, database)
+    try:
+        with engine.connect() as connection:
+            relations = connection.execute(
+                text(
+                    "SELECT relname FROM pg_class c JOIN pg_namespace n "
+                    "ON n.oid=c.relnamespace WHERE n.nspname='public' "
+                    "AND c.relkind IN ('r','p','S')"
+                )
+            ).scalars().all()
+            assert relations == []
+            assert connection.execute(
+                text(
+                    "SELECT to_regclass('public.alembic_version') IS NOT NULL"
+                )
+            ).scalar_one() is False
+    finally:
+        engine.dispose()
+
+
 def _has_table_privilege(connection, table, privilege):
     qualified_name = f'public."{table}"'
     return connection.execute(
@@ -254,6 +312,68 @@ def test_missing_runtime_role_fails_before_migrations_and_leaves_no_schema(
         assert names == set()
     finally:
         engine.dispose()
+
+
+def test_migration_role_without_memberships_can_upgrade(
+    postgres_admin_url, pg_database, monkeypatch
+):
+    backend_dir = Path(__file__).resolve().parents[1]
+    config = _migration_config(
+        monkeypatch,
+        backend_dir,
+        _database_url(postgres_admin_url, pg_database, MIGRATION_ROLE),
+    )
+
+    command.upgrade(config, "head")
+
+    engine = _admin_connection(postgres_admin_url, pg_database)
+    try:
+        with engine.connect() as connection:
+            revision = connection.execute(
+                text("SELECT version_num FROM alembic_version")
+            ).scalar_one()
+        assert revision == "b7f92de0a1c4"
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.parametrize(
+    ("member_role", "inherit", "set_role"),
+    [
+        pytest.param(MIGRATION_ROLE, True, False, id="migration-inherits"),
+        pytest.param(MIGRATION_ROLE, False, True, id="migration-can-set-role"),
+        pytest.param(RUNTIME_ROLE, True, False, id="runtime-inherits"),
+    ],
+)
+def test_role_membership_fails_before_migrations_and_leaves_no_objects(
+    postgres_admin_url,
+    pg_database,
+    monkeypatch,
+    member_role,
+    inherit,
+    set_role,
+):
+    _grant_membership(
+        postgres_admin_url,
+        pg_database,
+        member_role,
+        inherit=inherit,
+        set_role=set_role,
+    )
+    backend_dir = Path(__file__).resolve().parents[1]
+    config = _migration_config(
+        monkeypatch,
+        backend_dir,
+        _database_url(postgres_admin_url, pg_database, MIGRATION_ROLE),
+    )
+
+    with pytest.raises(
+        RuntimeError,
+        match=f"{member_role}.*must not inherit or assume other roles",
+    ):
+        command.upgrade(config, "head")
+
+    _assert_no_migration_objects(postgres_admin_url, pg_database)
 
 
 @pytest.mark.parametrize("unknown_kind", ["table", "sequence"])
@@ -454,8 +574,12 @@ def test_postgres_rate_limits_are_atomic_shared_and_cleanable(
     second_engine = create_engine(runtime_url, pool_size=10, max_overflow=10)
     first_sessions = sessionmaker(bind=first_engine)
     second_sessions = sessionmaker(bind=second_engine)
-    monkeypatch.setattr(rate_limit, "BASE_DELAY_SECONDS", 1)
-    monkeypatch.setattr(rate_limit, "MAX_DELAY_SECONDS", 16)
+    # Keep the cooldown live for the duration of a contended test run. The
+    # production behavior correctly returns zero once blocked_until has passed;
+    # a one-second test cooldown made the exact blocked-count assertion depend
+    # on database and scheduler load.
+    monkeypatch.setattr(rate_limit, "BASE_DELAY_SECONDS", 60)
+    monkeypatch.setattr(rate_limit, "MAX_DELAY_SECONDS", 60)
 
     def consume(index):
         factory = first_sessions if index % 2 == 0 else second_sessions
@@ -488,6 +612,8 @@ def test_postgres_rate_limits_are_atomic_shared_and_cleanable(
             assert row.blocked_until is not None
 
             # Progressive cooldown advances after the first cooldown expires.
+            monkeypatch.setattr(rate_limit, "BASE_DELAY_SECONDS", 1)
+            monkeypatch.setattr(rate_limit, "MAX_DELAY_SECONDS", 16)
             assert rate_limit._consume(
                 db, "login_account", "progressive-account", limit=1, window=900
             ) == 0
@@ -527,14 +653,19 @@ def test_postgres_rate_limits_are_atomic_shared_and_cleanable(
         second_engine.dispose()
 
 
-def test_postgres_runtime_signup_login_and_protected_access(
+def test_postgres_recovery_entrypoint_preserves_auth_and_post_release_schema(
     postgres_admin_url, pg_database, monkeypatch
 ):
+    from datetime import timedelta
+
     from fastapi.testclient import TestClient
     from sqlalchemy.orm import sessionmaker
 
+    import auth
     import database
-    from main import app
+    import rate_limit
+    import session_config
+    from recovery import app
 
     backend_dir = Path(__file__).resolve().parents[1]
     runtime_url = _database_url(postgres_admin_url, pg_database, RUNTIME_ROLE)
@@ -576,14 +707,96 @@ def test_postgres_runtime_signup_login_and_protected_access(
             legacy_hash = bcrypt.hashpw(
                 legacy_password.encode(), bcrypt.gensalt(rounds=4)
             ).decode()
+            argon_password = "existing-argon-account-password"
+            preexisting_session_token, preexisting_csrf = auth.new_session_tokens()
             with RuntimeSession() as db:
+                legacy_user = models.User(
+                    email="legacy-session@example.com",
+                    hashed_password=legacy_hash,
+                )
+                # The runtime role cannot INSERT the role column directly (column
+                # ACL restricts it to email and hashed_password). Insert the argon
+                # user without a role here, then set it to admin via the admin
+                # engine below, which mirrors the pattern used later in this test.
+                argon_user = models.User(
+                    email="argon-session@example.com",
+                    hashed_password=auth.hash_password(argon_password),
+                )
+                author = models.Author(
+                    name="Recovery metadata probe",
+                    image_credit="Existing credit",
+                    image_license="Existing license",
+                    image_source_url="https://example.invalid/recovery-image",
+                )
+                epoch_now = int(__import__("time").time())
+                limit_hash = rate_limit._digest(
+                    "login_account", "preserved-recovery-probe"
+                )
+                db.add_all(
+                    [
+                        legacy_user,
+                        argon_user,
+                        author,
+                        models.AuthRateLimit(
+                            scope="login_account",
+                            key_hash=limit_hash,
+                            window_started_at=epoch_now,
+                            attempts=7,
+                            blocked_until=None,
+                            expires_at=epoch_now + 3600,
+                        ),
+                    ]
+                )
+                db.flush()
+                argon_user_id = argon_user.id
+                session_now = auth.utc_now()
                 db.add(
-                    models.User(
-                        email="legacy-session@example.com",
-                        hashed_password=legacy_hash,
+                    models.AuthSession(
+                        token_hash=auth.token_hash(preexisting_session_token),
+                        user_id=argon_user_id,
+                        created_at=session_now,
+                        last_activity_at=session_now,
+                        expires_at=session_now
+                        + timedelta(
+                            seconds=session_config.SESSION_ABSOLUTE_TIMEOUT_SECONDS
+                        ),
+                        revoked_at=None,
+                        csrf_token_hash=auth.token_hash(preexisting_csrf),
                     )
                 )
                 db.commit()
+
+            # Promote argon user to admin via the admin engine; the runtime role
+            # has no UPDATE permission on the role column.
+            setup_admin_engine = _admin_connection(postgres_admin_url, pg_database)
+            try:
+                with setup_admin_engine.begin() as connection:
+                    connection.execute(
+                        text('UPDATE "User" SET role=:role WHERE id=:uid'),
+                        {"role": "admin", "uid": argon_user_id},
+                    )
+            finally:
+                setup_admin_engine.dispose()
+
+            # This opaque session predates the simulated switch to the recovery
+            # application entrypoint and must remain valid in the same schema.
+            with TestClient(
+                app, headers={"Origin": "http://localhost:5173"}
+            ) as prior_session_client:
+                prior_session_client.cookies.set(
+                    session_config.SESSION_COOKIE_NAME, preexisting_session_token
+                )
+                prior_me = prior_session_client.get("/users/me")
+                assert prior_me.status_code == 200
+                assert prior_me.json()["email"] == "argon-session@example.com"
+                prior_csrf = prior_session_client.get("/users/csrf").json()[
+                    "csrf_token"
+                ]
+                assert prior_session_client.post("/users/logout").status_code == 403
+                assert prior_session_client.post(
+                    "/users/logout", headers={"X-CSRF-Token": prior_csrf}
+                ).status_code == 204
+
             legacy_login = client.post(
                 "/users/login",
                 data={
@@ -598,6 +811,21 @@ def test_postgres_runtime_signup_login_and_protected_access(
                 ).one().hashed_password
                 assert upgraded_hash.startswith("$argon2id$")
 
+            with TestClient(
+                app, headers={"Origin": "http://localhost:5173"}
+            ) as argon_client:
+                argon_login = argon_client.post(
+                    "/users/login",
+                    data={
+                        "username": "argon-session@example.com",
+                        "password": argon_password,
+                    },
+                )
+                assert argon_login.status_code == 200
+                assert argon_login.json()["role"] == "admin"
+                assert "access_token" not in argon_login.json()
+                assert argon_client.get("/users/me").status_code == 200
+
             signup = client.post(
                 "/users/signup",
                 json={
@@ -606,6 +834,10 @@ def test_postgres_runtime_signup_login_and_protected_access(
                 },
             )
             assert signup.status_code == 202
+            with RuntimeSession() as db:
+                assert db.query(models.User).filter_by(
+                    email="isolated-auth@example.com"
+                ).one().hashed_password.startswith("$argon2id$")
             login = client.post(
                 "/users/login",
                 data={
@@ -651,6 +883,31 @@ def test_postgres_runtime_signup_login_and_protected_access(
                     headers={"X-CSRF-Token": csrf},
                 )
                 assert denied_after_downgrade.status_code == 403
+            finally:
+                admin_engine.dispose()
+
+            with RuntimeSession() as db:
+                assert db.query(models.Author).filter_by(
+                    name="Recovery metadata probe"
+                ).one().image_credit == "Existing credit"
+                assert db.query(models.Author).filter_by(
+                    name="Recovery metadata probe"
+                ).one().image_license == "Existing license"
+                assert db.query(models.Author).filter_by(
+                    name="Recovery metadata probe"
+                ).one().image_source_url == "https://example.invalid/recovery-image"
+                assert db.query(models.User).filter_by(
+                    email="argon-session@example.com"
+                ).one().role == "admin"
+                assert db.query(models.AuthRateLimit).filter_by(
+                    scope="login_account", key_hash=limit_hash
+                ).one().attempts == 7
+            admin_engine = _admin_connection(postgres_admin_url, pg_database)
+            try:
+                with admin_engine.connect() as connection:
+                    assert connection.execute(
+                        text("SELECT version_num FROM alembic_version")
+                    ).scalar_one() == "b7f92de0a1c4"
             finally:
                 admin_engine.dispose()
     finally:

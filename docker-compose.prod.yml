@@ -50,6 +50,15 @@ services:
     build:
       context: ./backend
       dockerfile: Dockerfile.migrations
+    user: "10001:10001"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
     environment:
       API_DATABASE_URL: ${API_DATABASE_URL:?Set the PostgreSQL URL for quotivus_runtime}
       DATABASE_URL: ${MIGRATION_DATABASE_URL:?Set the PostgreSQL URL for quotivus_migrator}

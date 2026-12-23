@@ -1,0 +1,13 @@
+services:
+  backend:
+    build: !reset null
+    image: ${AUTH_RECOVERY_IMAGE:?Set AUTH_RECOVERY_IMAGE to a verified recovery image reference}
+    user: "10001:10001"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128

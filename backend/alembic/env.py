@@ -56,6 +56,29 @@ def _include_name(name, type_, parent_names):
     return not (type_ == "table" and name == _ALEMBIC_VERSION_TABLE)
 
 
+def _role_has_memberships(connection, role_name):
+    """Return whether a role can reach any other role through membership grants.
+
+    The policy rejects every membership, including PostgreSQL 16+ grants whose
+    INHERIT and SET options are both false. This is intentionally stricter than
+    checking only currently effective inherited privileges: it prevents later
+    option changes from silently expanding either role's authority.
+    """
+    return connection.execute(
+        text(
+            "WITH RECURSIVE memberships(role_oid, path) AS ("
+            " SELECT oid, ARRAY[oid] FROM pg_roles WHERE rolname = :role_name"
+            " UNION ALL"
+            " SELECT am.roleid, memberships.path || am.roleid"
+            " FROM memberships JOIN pg_auth_members am"
+            " ON am.member = memberships.role_oid"
+            " WHERE NOT am.roleid = ANY(memberships.path)"
+            ") SELECT EXISTS (SELECT 1 FROM memberships WHERE cardinality(path) > 1)"
+        ),
+        {"role_name": role_name},
+    ).scalar_one()
+
+
 def _validate_migration_context(connection):
     """Fail before DDL unless the expected least-privilege roles are present."""
     roles = connection.execute(
@@ -133,22 +156,13 @@ def _validate_migration_context(connection):
             f"Runtime role {_RUNTIME_ROLE!r} must not have database CREATE or TEMPORARY"
         )
 
-    has_memberships = connection.execute(
-        text(
-            "WITH RECURSIVE memberships(role_oid, path) AS ("
-            " SELECT oid, ARRAY[oid] FROM pg_roles WHERE rolname = :runtime_role"
-            " UNION ALL"
-            " SELECT am.roleid, memberships.path || am.roleid"
-            " FROM memberships JOIN pg_auth_members am"
-            " ON am.member = memberships.role_oid"
-            " WHERE NOT am.roleid = ANY(memberships.path)"
-            ") SELECT EXISTS (SELECT 1 FROM memberships WHERE cardinality(path) > 1)"
-        ),
-        {"runtime_role": _RUNTIME_ROLE},
-    ).scalar_one()
-    if has_memberships:
+    if _role_has_memberships(connection, _RUNTIME_ROLE):
         raise RuntimeError(
             f"Runtime role {_RUNTIME_ROLE!r} must not inherit or assume other roles"
+        )
+    if _role_has_memberships(connection, _MIGRATION_ROLE):
+        raise RuntimeError(
+            f"Migration role {_MIGRATION_ROLE!r} must not inherit or assume other roles"
         )
 
 
