@@ -1,0 +1,373 @@
+name: Release container images
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions:
+  contents: read
+
+jobs:
+  release-gate:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Require configured release gate and semantic version tag
+        env:
+          RELEASE_ENABLED: ${{ vars.QUOTIVUS_RELEASE_ENABLED }}
+          RELEASE_REF: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [[ "$RELEASE_ENABLED" != "true" ]]; then
+            echo "Release gate is disabled; repository settings must be configured first." >&2
+            exit 1
+          fi
+          if [[ ! "$RELEASE_REF" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Release tags must match vMAJOR.MINOR.PATCH." >&2
+            exit 1
+          fi
+          if [[ "$GITHUB_REF" != "refs/tags/$RELEASE_REF" ]]; then
+            echo "Release ref is not a version tag." >&2
+            exit 1
+          fi
+
+  build:
+    needs: release-gate
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - component: recovery
+            platform: linux/amd64
+            architecture: amd64
+            artifact: recovery-amd64
+            dockerfile: backend/Dockerfile.recovery
+            local_image: quotivus-backend-auth-recovery
+          - component: recovery
+            platform: linux/arm64
+            architecture: arm64
+            artifact: recovery-arm64
+            dockerfile: backend/Dockerfile.recovery
+            local_image: quotivus-backend-auth-recovery
+          - component: migrations
+            platform: linux/arm64
+            architecture: arm64
+            artifact: migrations-arm64
+            dockerfile: backend/Dockerfile.migrations
+            local_image: quotivus-migrator
+    steps:
+      - name: Check out tagged source without a persisted token
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@29109295f81e9208d7d86ff1c6c12d2833863392 # v3.6.0
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@d7f5e7f509e45cec5c76c4d5afdd7de93d0b3df5 # v4.1.0
+
+      - name: Build recovery image archive
+        if: matrix.component == 'recovery'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: backend
+          file: ${{ matrix.dockerfile }}
+          platforms: ${{ matrix.platform }}
+          push: false
+          tags: ${{ matrix.local_image }}:${{ github.sha }}-${{ matrix.architecture }}
+          build-args: |
+            PYTHON_BASE_IMAGE=python:3.14.4-slim@sha256:2ca02f32b4d9d893863367ce07ec1972819f476dd38d8612f2a9cb6a41cbb727
+            RECOVERY_SOURCE_REVISION=${{ github.sha }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          outputs: type=docker,dest=/tmp/${{ matrix.artifact }}.tar
+
+      - name: Build migration image archive
+        if: matrix.component == 'migrations'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: backend
+          file: ${{ matrix.dockerfile }}
+          platforms: ${{ matrix.platform }}
+          push: false
+          tags: ${{ matrix.local_image }}:${{ github.sha }}-${{ matrix.architecture }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          outputs: type=docker,dest=/tmp/${{ matrix.artifact }}.tar
+
+      - name: Upload built image archive for the publish job
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-image-${{ matrix.artifact }}
+          path: /tmp/${{ matrix.artifact }}.tar
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: [release-gate, build]
+    runs-on: ubuntu-24.04
+    environment: quotivus-container-release
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      recovery_image: ${{ steps.names.outputs.recovery_image }}
+      recovery_index_digest: ${{ steps.publish.outputs.recovery_index_digest }}
+      recovery_amd64_digest: ${{ steps.publish.outputs.recovery_amd64_digest }}
+      recovery_arm64_digest: ${{ steps.publish.outputs.recovery_arm64_digest }}
+      migration_image: ${{ steps.names.outputs.migration_image }}
+      migration_digest: ${{ steps.publish.outputs.migration_digest }}
+    steps:
+      - name: Download built image archives
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: release-image-*
+          path: images
+          merge-multiple: true
+
+      - name: Set image names from the actual GitHub repository owner
+        id: names
+        run: |
+          set -euo pipefail
+          owner="${GITHUB_REPOSITORY_OWNER,,}"
+          echo "recovery_image=ghcr.io/${owner}/quotivus-backend-auth-recovery" >> "$GITHUB_OUTPUT"
+          echo "migration_image=ghcr.io/${owner}/quotivus-migrator" >> "$GITHUB_OUTPUT"
+
+      - name: Log in to GHCR using the job-scoped token
+        uses: docker/login-action@5e57cd118135c172c3672efd75eb46360885c0ef # v3.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Set up Buildx for manifest-list publication
+        uses: docker/setup-buildx-action@d7f5e7f509e45cec5c76c4d5afdd7de93d0b3df5 # v4.1.0
+
+      - name: Publish platform images and assemble immutable-digest references
+        id: publish
+        env:
+          RECOVERY_IMAGE: ${{ steps.names.outputs.recovery_image }}
+          MIGRATION_IMAGE: ${{ steps.names.outputs.migration_image }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          SOURCE_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          docker image load --input images/recovery-amd64.tar
+          docker image load --input images/recovery-arm64.tar
+          docker image load --input images/migrations-arm64.tar
+
+          recovery_amd64_tag="${RECOVERY_IMAGE}:sha-${SOURCE_SHA}-amd64"
+          recovery_arm64_tag="${RECOVERY_IMAGE}:sha-${SOURCE_SHA}-arm64"
+          migration_tag="${MIGRATION_IMAGE}:sha-${SOURCE_SHA}-arm64"
+          docker image tag "quotivus-backend-auth-recovery:${SOURCE_SHA}-amd64" "$recovery_amd64_tag"
+          docker image tag "quotivus-backend-auth-recovery:${SOURCE_SHA}-arm64" "$recovery_arm64_tag"
+          docker image tag "quotivus-migrator:${SOURCE_SHA}-arm64" "$migration_tag"
+
+          docker image push "$recovery_amd64_tag"
+          docker image push "$recovery_arm64_tag"
+          docker image push "$migration_tag"
+          docker buildx imagetools create \
+            --tag "${RECOVERY_IMAGE}:${RELEASE_TAG}" \
+            "$recovery_amd64_tag" "$recovery_arm64_tag"
+
+          manifest_digest() {
+            local reference="$1"
+            local digest
+            digest="$(docker buildx imagetools inspect "$reference" --raw | sha256sum | cut -d ' ' -f 1)"
+            [[ "$digest" =~ ^[0-9a-f]{64}$ ]]
+            printf 'sha256:%s' "$digest"
+          }
+
+          echo "recovery_amd64_digest=$(manifest_digest "$recovery_amd64_tag")" >> "$GITHUB_OUTPUT"
+          echo "recovery_arm64_digest=$(manifest_digest "$recovery_arm64_tag")" >> "$GITHUB_OUTPUT"
+          echo "recovery_index_digest=$(manifest_digest "${RECOVERY_IMAGE}:${RELEASE_TAG}")" >> "$GITHUB_OUTPUT"
+          echo "migration_digest=$(manifest_digest "$migration_tag")" >> "$GITHUB_OUTPUT"
+
+  attest:
+    needs: publish
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    env:
+      RECOVERY_IMAGE: ${{ needs.publish.outputs.recovery_image }}
+      RECOVERY_INDEX_DIGEST: ${{ needs.publish.outputs.recovery_index_digest }}
+      RECOVERY_AMD64_DIGEST: ${{ needs.publish.outputs.recovery_amd64_digest }}
+      RECOVERY_ARM64_DIGEST: ${{ needs.publish.outputs.recovery_arm64_digest }}
+      MIGRATION_IMAGE: ${{ needs.publish.outputs.migration_image }}
+      MIGRATION_DIGEST: ${{ needs.publish.outputs.migration_digest }}
+    steps:
+      - name: Log in to GHCR for image-specific SBOM scanning
+        uses: docker/login-action@5e57cd118135c172c3672efd75eb46360885c0ef # v3.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Generate recovery AMD64 SBOM
+        uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610 # v0.24.0
+        with:
+          image: ${{ needs.publish.outputs.recovery_image }}@${{ needs.publish.outputs.recovery_amd64_digest }}
+          output-file: ${{ runner.temp }}/recovery-amd64.spdx.json
+          format: spdx-json
+          upload-artifact: false
+          upload-release-assets: false
+
+      - name: Generate recovery ARM64 SBOM
+        uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610 # v0.24.0
+        with:
+          image: ${{ needs.publish.outputs.recovery_image }}@${{ needs.publish.outputs.recovery_arm64_digest }}
+          output-file: ${{ runner.temp }}/recovery-arm64.spdx.json
+          format: spdx-json
+          upload-artifact: false
+          upload-release-assets: false
+
+      - name: Generate migration ARM64 SBOM
+        uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610 # v0.24.0
+        with:
+          image: ${{ needs.publish.outputs.migration_image }}@${{ needs.publish.outputs.migration_digest }}
+          output-file: ${{ runner.temp }}/migrations-arm64.spdx.json
+          format: spdx-json
+          upload-artifact: false
+          upload-release-assets: false
+
+      - name: Attest recovery multi-platform index provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.RECOVERY_IMAGE }}
+          subject-digest: ${{ env.RECOVERY_INDEX_DIGEST }}
+          push-to-registry: true
+          create-storage-record: false
+
+      - name: Attest recovery AMD64 image provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.RECOVERY_IMAGE }}
+          subject-digest: ${{ env.RECOVERY_AMD64_DIGEST }}
+          push-to-registry: true
+          create-storage-record: false
+
+      - name: Attest recovery ARM64 image provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.RECOVERY_IMAGE }}
+          subject-digest: ${{ env.RECOVERY_ARM64_DIGEST }}
+          push-to-registry: true
+          create-storage-record: false
+
+      - name: Attest migration ARM64 image provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.MIGRATION_IMAGE }}
+          subject-digest: ${{ env.MIGRATION_DIGEST }}
+          push-to-registry: true
+          create-storage-record: false
+
+      - name: Attest recovery AMD64 SBOM
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.RECOVERY_IMAGE }}
+          subject-digest: ${{ env.RECOVERY_AMD64_DIGEST }}
+          sbom-path: ${{ runner.temp }}/recovery-amd64.spdx.json
+          push-to-registry: true
+          create-storage-record: false
+
+      - name: Attest recovery ARM64 SBOM
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.RECOVERY_IMAGE }}
+          subject-digest: ${{ env.RECOVERY_ARM64_DIGEST }}
+          sbom-path: ${{ runner.temp }}/recovery-arm64.spdx.json
+          push-to-registry: true
+          create-storage-record: false
+
+      - name: Attest migration ARM64 SBOM
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.MIGRATION_IMAGE }}
+          subject-digest: ${{ env.MIGRATION_DIGEST }}
+          sbom-path: ${{ runner.temp }}/migrations-arm64.spdx.json
+          push-to-registry: true
+          create-storage-record: false
+
+  verify:
+    needs: [publish, attest]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: read
+      attestations: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RECOVERY_IMAGE: ${{ needs.publish.outputs.recovery_image }}
+      RECOVERY_INDEX_DIGEST: ${{ needs.publish.outputs.recovery_index_digest }}
+      RECOVERY_AMD64_DIGEST: ${{ needs.publish.outputs.recovery_amd64_digest }}
+      RECOVERY_ARM64_DIGEST: ${{ needs.publish.outputs.recovery_arm64_digest }}
+      MIGRATION_IMAGE: ${{ needs.publish.outputs.migration_image }}
+      MIGRATION_DIGEST: ${{ needs.publish.outputs.migration_digest }}
+    steps:
+      - name: Log in to GHCR to read immutable image references
+        uses: docker/login-action@5e57cd118135c172c3672efd75eb46360885c0ef # v3.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Set up Buildx for registry digest inspection
+        uses: docker/setup-buildx-action@d7f5e7f509e45cec5c76c4d5afdd7de93d0b3df5 # v4.1.0
+
+      - name: Verify the recovery index platform set
+        run: |
+          set -euo pipefail
+          verify_digest() {
+            local image="$1"
+            local expected="$2"
+            local actual
+            actual="sha256:$(docker buildx imagetools inspect "${image}@${expected}" --raw | sha256sum | cut -d ' ' -f 1)"
+            test "$actual" = "$expected"
+          }
+          verify_digest "$RECOVERY_IMAGE" "$RECOVERY_INDEX_DIGEST"
+          verify_digest "$RECOVERY_IMAGE" "$RECOVERY_AMD64_DIGEST"
+          verify_digest "$RECOVERY_IMAGE" "$RECOVERY_ARM64_DIGEST"
+          verify_digest "$MIGRATION_IMAGE" "$MIGRATION_DIGEST"
+          docker buildx imagetools inspect "${RECOVERY_IMAGE}@${RECOVERY_INDEX_DIGEST}" --raw > "$RUNNER_TEMP/recovery-index.json"
+          python3 - "$RUNNER_TEMP/recovery-index.json" <<'PY'
+          import json, pathlib, sys
+          index = json.loads(pathlib.Path(sys.argv[1]).read_text())
+          descriptors = {f"{item['platform']['os']}/{item['platform']['architecture']}": item['digest']
+                         for item in index.get('manifests', [])
+                         if item.get('platform', {}).get('os') != 'unknown'}
+          expected = {'linux/amd64': __import__('os').environ['RECOVERY_AMD64_DIGEST'],
+                      'linux/arm64': __import__('os').environ['RECOVERY_ARM64_DIGEST']}
+          if descriptors != expected:
+              raise SystemExit(f"recovery index descriptors do not match published manifests: {descriptors}")
+          PY
+          docker pull --platform linux/arm64 "${MIGRATION_IMAGE}@${MIGRATION_DIGEST}"
+          test "$(docker image inspect "${MIGRATION_IMAGE}@${MIGRATION_DIGEST}" --format '{{.Os}}/{{.Architecture}}')" = linux/arm64
+
+      - name: Verify GitHub provenance and SBOM attestations against registry digests
+        run: |
+          set -euo pipefail
+          verify_provenance() {
+            gh attestation verify "oci://${1}@${2}" --repo "$GITHUB_REPOSITORY" --bundle-from-oci --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release-images.yml" --cert-oidc-issuer https://token.actions.githubusercontent.com --predicate-type https://slsa.dev/provenance/v1
+          }
+          verify_sbom() {
+            gh attestation verify "oci://${1}@${2}" --repo "$GITHUB_REPOSITORY" --bundle-from-oci --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release-images.yml" --cert-oidc-issuer https://token.actions.githubusercontent.com --predicate-type https://spdx.dev/Document/v2.3
+          }
+          verify_provenance "$RECOVERY_IMAGE" "$RECOVERY_INDEX_DIGEST"
+          verify_provenance "$RECOVERY_IMAGE" "$RECOVERY_AMD64_DIGEST"
+          verify_provenance "$RECOVERY_IMAGE" "$RECOVERY_ARM64_DIGEST"
+          verify_provenance "$MIGRATION_IMAGE" "$MIGRATION_DIGEST"
+          verify_sbom "$RECOVERY_IMAGE" "$RECOVERY_AMD64_DIGEST"
+          verify_sbom "$RECOVERY_IMAGE" "$RECOVERY_ARM64_DIGEST"
+          verify_sbom "$MIGRATION_IMAGE" "$MIGRATION_DIGEST"
