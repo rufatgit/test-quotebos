@@ -32,7 +32,7 @@ function CollectionsList({ searchQuery, isAdmin }) {
             setError("");
           }
         })
-        .catch((error) => {
+        .catch(() => {
           if (active) {
             setError("Could not load collections.");
           }

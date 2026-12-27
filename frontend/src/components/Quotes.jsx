@@ -12,7 +12,8 @@ const Quotes = ({ searchQuery, isAdmin }) => {
       const url = query ? `/quotes/search?q=${query}` : "/quotes/";
       const response = await api.get(url);
       setQuotes(response.data);
-    } catch (error) {
+    } catch {
+      // ignore
     } finally {
       setLoading(false);
     }

@@ -54,7 +54,7 @@ function CollectionDetail({ isAdmin }) {
         if (active) {
           setAvailableQuotes(response.data);
         }
-      } catch (error) {
+      } catch {
         if (active) {
           setError("Could not load available quotes.");
         }

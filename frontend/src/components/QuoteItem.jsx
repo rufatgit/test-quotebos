@@ -14,7 +14,8 @@ const QuoteItem = ({ quoteItem, fetchQuotes, onAuthorClick, isAdmin }) => {
       await api.put(`/quotes/${quoteItem.id}`, editForm);
       setIsEditing(false);
       await fetchQuotes();
-    } catch (error) {
+    } catch {
+      // ignore
     }
   };
 
@@ -23,7 +24,8 @@ const QuoteItem = ({ quoteItem, fetchQuotes, onAuthorClick, isAdmin }) => {
       try {
         await api.delete(`/quotes/${quoteItem.id}`);
         await fetchQuotes();
-      } catch (error) {
+      } catch {
+        // ignore
       }
     }
   };
