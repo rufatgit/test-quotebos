@@ -13,7 +13,8 @@ function QuoteOfTheDay() {
       try {
         const response = await api.get("/quotes/quote-of-the-day");
         setQuote(response.data);
-      } catch (error) {
+      } catch {
+        // ignore
       }
     };
 
@@ -23,7 +24,8 @@ function QuoteOfTheDay() {
           "/quotes/quote-of-the-day-history?days=7",
         );
         setHistory(response.data);
-      } catch (error) {
+      } catch {
+        // ignore
       }
     };
 

@@ -42,7 +42,7 @@ function AuthorDetail({ isAdmin }) {
       .then((data) => {
         if (active) applyAuthor(data);
       })
-      .catch((error) => {
+      .catch(() => {
       });
 
     return () => {
@@ -58,7 +58,8 @@ function AuthorDetail({ isAdmin }) {
       setIsEditing(false);
       const data = await fetchAuthor();
       applyAuthor(data);
-    } catch (error) {
+    } catch {
+      // ignore
     }
   };
 

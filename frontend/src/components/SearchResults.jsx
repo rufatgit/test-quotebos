@@ -27,7 +27,8 @@ function SearchResults() {
         setQuotes(quotesRes.data);
         setAuthors(authorsRes.data);
         setCollections(collectionsRes.data);
-      } catch (error) {
+      } catch {
+        // ignore
       }
     };
 
