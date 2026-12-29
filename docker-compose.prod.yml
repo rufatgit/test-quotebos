@@ -18,9 +18,7 @@ services:
       retries: 5
 
   backend:
-    build:
-      context: ./backend
-      dockerfile: Dockerfile
+    image: ${BACKEND_IMAGE:?Set BACKEND_IMAGE to the verified immutable backend image reference}
     restart: unless-stopped
     environment:
       APP_ENV: production
@@ -47,9 +45,7 @@ services:
   migrate:
     profiles:
       - migrations
-    build:
-      context: ./backend
-      dockerfile: Dockerfile.migrations
+    image: ${MIGRATION_IMAGE:?Set MIGRATION_IMAGE to the verified immutable ARM64 migration image reference}
     user: "10001:10001"
     read_only: true
     tmpfs:
@@ -70,11 +66,7 @@ services:
       - database
 
   frontend:
-    build:
-      context: ./frontend
-      dockerfile: Dockerfile.prod
-      args:
-        VITE_API_URL: /api
+    image: ${FRONTEND_IMAGE:?Set FRONTEND_IMAGE to the verified immutable frontend image reference}
     restart: unless-stopped
     environment:
       SITE_ADDRESS: ${SITE_ADDRESS:?Set the production site address}

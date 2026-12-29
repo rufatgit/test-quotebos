@@ -60,11 +60,52 @@ jobs:
             artifact: migrations-arm64
             dockerfile: backend/Dockerfile.migrations
             local_image: quotivus-migrator
+          - component: backend
+            platform: linux/amd64
+            architecture: amd64
+            artifact: backend-amd64
+            context: backend
+            dockerfile: backend/Dockerfile
+            local_image: quotivus-backend
+          - component: backend
+            platform: linux/arm64
+            architecture: arm64
+            artifact: backend-arm64
+            context: backend
+            dockerfile: backend/Dockerfile
+            local_image: quotivus-backend
+          - component: frontend
+            platform: linux/amd64
+            architecture: amd64
+            artifact: frontend-amd64
+            context: frontend
+            dockerfile: frontend/Dockerfile.prod
+            local_image: quotivus-frontend
+          - component: frontend
+            platform: linux/arm64
+            architecture: arm64
+            artifact: frontend-arm64
+            context: frontend
+            dockerfile: frontend/Dockerfile.prod
+            local_image: quotivus-frontend
     steps:
       - name: Check out tagged source without a persisted token
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+
+      - name: Verify complete production image build inputs are present
+        run: |
+          set -euo pipefail
+          test -f backend/Dockerfile
+          test -f backend/main.py
+          test -f backend/requirements.txt
+          test -f backend/Dockerfile.migrations
+          test -f backend/Dockerfile.recovery
+          test -f frontend/Dockerfile.prod
+          test -f frontend/Caddyfile
+          test -f frontend/package.json
+          test -f frontend/package-lock.json
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@29109295f81e9208d7d86ff1c6c12d2833863392 # v3.6.0
@@ -103,6 +144,36 @@ jobs:
             org.opencontainers.image.revision=${{ github.sha }}
           outputs: type=docker,dest=/tmp/${{ matrix.artifact }}.tar
 
+      - name: Build full production backend image archive
+        if: matrix.component == 'backend'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
+          platforms: ${{ matrix.platform }}
+          push: false
+          tags: ${{ matrix.local_image }}:${{ github.sha }}-${{ matrix.architecture }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          outputs: type=docker,dest=/tmp/${{ matrix.artifact }}.tar
+
+      - name: Build production frontend image archive
+        if: matrix.component == 'frontend'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
+          platforms: ${{ matrix.platform }}
+          push: false
+          tags: ${{ matrix.local_image }}:${{ github.sha }}-${{ matrix.architecture }}
+          build-args: |
+            VITE_API_URL=/api
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          outputs: type=docker,dest=/tmp/${{ matrix.artifact }}.tar
+
       - name: Upload built image archive for the publish job
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -125,6 +196,14 @@ jobs:
       recovery_arm64_digest: ${{ steps.publish.outputs.recovery_arm64_digest }}
       migration_image: ${{ steps.names.outputs.migration_image }}
       migration_digest: ${{ steps.publish.outputs.migration_digest }}
+      backend_image: ${{ steps.names.outputs.backend_image }}
+      backend_index_digest: ${{ steps.publish.outputs.backend_index_digest }}
+      backend_amd64_digest: ${{ steps.publish.outputs.backend_amd64_digest }}
+      backend_arm64_digest: ${{ steps.publish.outputs.backend_arm64_digest }}
+      frontend_image: ${{ steps.names.outputs.frontend_image }}
+      frontend_index_digest: ${{ steps.publish.outputs.frontend_index_digest }}
+      frontend_amd64_digest: ${{ steps.publish.outputs.frontend_amd64_digest }}
+      frontend_arm64_digest: ${{ steps.publish.outputs.frontend_arm64_digest }}
     steps:
       - name: Download built image archives
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
@@ -140,6 +219,8 @@ jobs:
           owner="${GITHUB_REPOSITORY_OWNER,,}"
           echo "recovery_image=ghcr.io/${owner}/quotivus-backend-auth-recovery" >> "$GITHUB_OUTPUT"
           echo "migration_image=ghcr.io/${owner}/quotivus-migrator" >> "$GITHUB_OUTPUT"
+          echo "backend_image=ghcr.io/${owner}/quotivus-backend" >> "$GITHUB_OUTPUT"
+          echo "frontend_image=ghcr.io/${owner}/quotivus-frontend" >> "$GITHUB_OUTPUT"
 
       - name: Log in to GHCR using the job-scoped token
         uses: docker/login-action@5e57cd118135c172c3672efd75eb46360885c0ef # v3.6.0
@@ -156,6 +237,8 @@ jobs:
         env:
           RECOVERY_IMAGE: ${{ steps.names.outputs.recovery_image }}
           MIGRATION_IMAGE: ${{ steps.names.outputs.migration_image }}
+          BACKEND_IMAGE: ${{ steps.names.outputs.backend_image }}
+          FRONTEND_IMAGE: ${{ steps.names.outputs.frontend_image }}
           RELEASE_TAG: ${{ github.ref_name }}
           SOURCE_SHA: ${{ github.sha }}
         run: |
@@ -163,20 +246,42 @@ jobs:
           docker image load --input images/recovery-amd64.tar
           docker image load --input images/recovery-arm64.tar
           docker image load --input images/migrations-arm64.tar
+          docker image load --input images/backend-amd64.tar
+          docker image load --input images/backend-arm64.tar
+          docker image load --input images/frontend-amd64.tar
+          docker image load --input images/frontend-arm64.tar
 
           recovery_amd64_tag="${RECOVERY_IMAGE}:sha-${SOURCE_SHA}-amd64"
           recovery_arm64_tag="${RECOVERY_IMAGE}:sha-${SOURCE_SHA}-arm64"
           migration_tag="${MIGRATION_IMAGE}:sha-${SOURCE_SHA}-arm64"
+          backend_amd64_tag="${BACKEND_IMAGE}:sha-${SOURCE_SHA}-amd64"
+          backend_arm64_tag="${BACKEND_IMAGE}:sha-${SOURCE_SHA}-arm64"
+          frontend_amd64_tag="${FRONTEND_IMAGE}:sha-${SOURCE_SHA}-amd64"
+          frontend_arm64_tag="${FRONTEND_IMAGE}:sha-${SOURCE_SHA}-arm64"
           docker image tag "quotivus-backend-auth-recovery:${SOURCE_SHA}-amd64" "$recovery_amd64_tag"
           docker image tag "quotivus-backend-auth-recovery:${SOURCE_SHA}-arm64" "$recovery_arm64_tag"
           docker image tag "quotivus-migrator:${SOURCE_SHA}-arm64" "$migration_tag"
+          docker image tag "quotivus-backend:${SOURCE_SHA}-amd64" "$backend_amd64_tag"
+          docker image tag "quotivus-backend:${SOURCE_SHA}-arm64" "$backend_arm64_tag"
+          docker image tag "quotivus-frontend:${SOURCE_SHA}-amd64" "$frontend_amd64_tag"
+          docker image tag "quotivus-frontend:${SOURCE_SHA}-arm64" "$frontend_arm64_tag"
 
           docker image push "$recovery_amd64_tag"
           docker image push "$recovery_arm64_tag"
           docker image push "$migration_tag"
+          docker image push "$backend_amd64_tag"
+          docker image push "$backend_arm64_tag"
+          docker image push "$frontend_amd64_tag"
+          docker image push "$frontend_arm64_tag"
           docker buildx imagetools create \
             --tag "${RECOVERY_IMAGE}:${RELEASE_TAG}" \
             "$recovery_amd64_tag" "$recovery_arm64_tag"
+          docker buildx imagetools create \
+            --tag "${BACKEND_IMAGE}:${RELEASE_TAG}" \
+            "$backend_amd64_tag" "$backend_arm64_tag"
+          docker buildx imagetools create \
+            --tag "${FRONTEND_IMAGE}:${RELEASE_TAG}" \
+            "$frontend_amd64_tag" "$frontend_arm64_tag"
 
           manifest_digest() {
             local reference="$1"
@@ -190,6 +295,12 @@ jobs:
           echo "recovery_arm64_digest=$(manifest_digest "$recovery_arm64_tag")" >> "$GITHUB_OUTPUT"
           echo "recovery_index_digest=$(manifest_digest "${RECOVERY_IMAGE}:${RELEASE_TAG}")" >> "$GITHUB_OUTPUT"
           echo "migration_digest=$(manifest_digest "$migration_tag")" >> "$GITHUB_OUTPUT"
+          echo "backend_amd64_digest=$(manifest_digest "$backend_amd64_tag")" >> "$GITHUB_OUTPUT"
+          echo "backend_arm64_digest=$(manifest_digest "$backend_arm64_tag")" >> "$GITHUB_OUTPUT"
+          echo "backend_index_digest=$(manifest_digest "${BACKEND_IMAGE}:${RELEASE_TAG}")" >> "$GITHUB_OUTPUT"
+          echo "frontend_amd64_digest=$(manifest_digest "$frontend_amd64_tag")" >> "$GITHUB_OUTPUT"
+          echo "frontend_arm64_digest=$(manifest_digest "$frontend_arm64_tag")" >> "$GITHUB_OUTPUT"
+          echo "frontend_index_digest=$(manifest_digest "${FRONTEND_IMAGE}:${RELEASE_TAG}")" >> "$GITHUB_OUTPUT"
 
   attest:
     needs: publish
@@ -206,6 +317,14 @@ jobs:
       RECOVERY_ARM64_DIGEST: ${{ needs.publish.outputs.recovery_arm64_digest }}
       MIGRATION_IMAGE: ${{ needs.publish.outputs.migration_image }}
       MIGRATION_DIGEST: ${{ needs.publish.outputs.migration_digest }}
+      BACKEND_IMAGE: ${{ needs.publish.outputs.backend_image }}
+      BACKEND_INDEX_DIGEST: ${{ needs.publish.outputs.backend_index_digest }}
+      BACKEND_AMD64_DIGEST: ${{ needs.publish.outputs.backend_amd64_digest }}
+      BACKEND_ARM64_DIGEST: ${{ needs.publish.outputs.backend_arm64_digest }}
+      FRONTEND_IMAGE: ${{ needs.publish.outputs.frontend_image }}
+      FRONTEND_INDEX_DIGEST: ${{ needs.publish.outputs.frontend_index_digest }}
+      FRONTEND_AMD64_DIGEST: ${{ needs.publish.outputs.frontend_amd64_digest }}
+      FRONTEND_ARM64_DIGEST: ${{ needs.publish.outputs.frontend_arm64_digest }}
     steps:
       - name: Log in to GHCR for image-specific SBOM scanning
         uses: docker/login-action@5e57cd118135c172c3672efd75eb46360885c0ef # v3.6.0
@@ -237,6 +356,42 @@ jobs:
         with:
           image: ${{ needs.publish.outputs.migration_image }}@${{ needs.publish.outputs.migration_digest }}
           output-file: ${{ runner.temp }}/migrations-arm64.spdx.json
+          format: spdx-json
+          upload-artifact: false
+          upload-release-assets: false
+
+      - name: Generate backend AMD64 SBOM
+        uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610 # v0.24.0
+        with:
+          image: ${{ needs.publish.outputs.backend_image }}@${{ needs.publish.outputs.backend_amd64_digest }}
+          output-file: ${{ runner.temp }}/backend-amd64.spdx.json
+          format: spdx-json
+          upload-artifact: false
+          upload-release-assets: false
+
+      - name: Generate backend ARM64 SBOM
+        uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610 # v0.24.0
+        with:
+          image: ${{ needs.publish.outputs.backend_image }}@${{ needs.publish.outputs.backend_arm64_digest }}
+          output-file: ${{ runner.temp }}/backend-arm64.spdx.json
+          format: spdx-json
+          upload-artifact: false
+          upload-release-assets: false
+
+      - name: Generate frontend AMD64 SBOM
+        uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610 # v0.24.0
+        with:
+          image: ${{ needs.publish.outputs.frontend_image }}@${{ needs.publish.outputs.frontend_amd64_digest }}
+          output-file: ${{ runner.temp }}/frontend-amd64.spdx.json
+          format: spdx-json
+          upload-artifact: false
+          upload-release-assets: false
+
+      - name: Generate frontend ARM64 SBOM
+        uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610 # v0.24.0
+        with:
+          image: ${{ needs.publish.outputs.frontend_image }}@${{ needs.publish.outputs.frontend_arm64_digest }}
+          output-file: ${{ runner.temp }}/frontend-arm64.spdx.json
           format: spdx-json
           upload-artifact: false
           upload-release-assets: false
@@ -273,6 +428,54 @@ jobs:
           push-to-registry: true
           create-storage-record: false
 
+      - name: Attest backend multi-platform index provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.BACKEND_IMAGE }}
+          subject-digest: ${{ env.BACKEND_INDEX_DIGEST }}
+          push-to-registry: true
+          create-storage-record: false
+
+      - name: Attest backend AMD64 image provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.BACKEND_IMAGE }}
+          subject-digest: ${{ env.BACKEND_AMD64_DIGEST }}
+          push-to-registry: true
+          create-storage-record: false
+
+      - name: Attest backend ARM64 image provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.BACKEND_IMAGE }}
+          subject-digest: ${{ env.BACKEND_ARM64_DIGEST }}
+          push-to-registry: true
+          create-storage-record: false
+
+      - name: Attest frontend multi-platform index provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.FRONTEND_IMAGE }}
+          subject-digest: ${{ env.FRONTEND_INDEX_DIGEST }}
+          push-to-registry: true
+          create-storage-record: false
+
+      - name: Attest frontend AMD64 image provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.FRONTEND_IMAGE }}
+          subject-digest: ${{ env.FRONTEND_AMD64_DIGEST }}
+          push-to-registry: true
+          create-storage-record: false
+
+      - name: Attest frontend ARM64 image provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.FRONTEND_IMAGE }}
+          subject-digest: ${{ env.FRONTEND_ARM64_DIGEST }}
+          push-to-registry: true
+          create-storage-record: false
+
       - name: Attest recovery AMD64 SBOM
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
@@ -300,6 +503,42 @@ jobs:
           push-to-registry: true
           create-storage-record: false
 
+      - name: Attest backend AMD64 SBOM
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.BACKEND_IMAGE }}
+          subject-digest: ${{ env.BACKEND_AMD64_DIGEST }}
+          sbom-path: ${{ runner.temp }}/backend-amd64.spdx.json
+          push-to-registry: true
+          create-storage-record: false
+
+      - name: Attest backend ARM64 SBOM
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.BACKEND_IMAGE }}
+          subject-digest: ${{ env.BACKEND_ARM64_DIGEST }}
+          sbom-path: ${{ runner.temp }}/backend-arm64.spdx.json
+          push-to-registry: true
+          create-storage-record: false
+
+      - name: Attest frontend AMD64 SBOM
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.FRONTEND_IMAGE }}
+          subject-digest: ${{ env.FRONTEND_AMD64_DIGEST }}
+          sbom-path: ${{ runner.temp }}/frontend-amd64.spdx.json
+          push-to-registry: true
+          create-storage-record: false
+
+      - name: Attest frontend ARM64 SBOM
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.FRONTEND_IMAGE }}
+          subject-digest: ${{ env.FRONTEND_ARM64_DIGEST }}
+          sbom-path: ${{ runner.temp }}/frontend-arm64.spdx.json
+          push-to-registry: true
+          create-storage-record: false
+
   verify:
     needs: [publish, attest]
     runs-on: ubuntu-24.04
@@ -315,6 +554,14 @@ jobs:
       RECOVERY_ARM64_DIGEST: ${{ needs.publish.outputs.recovery_arm64_digest }}
       MIGRATION_IMAGE: ${{ needs.publish.outputs.migration_image }}
       MIGRATION_DIGEST: ${{ needs.publish.outputs.migration_digest }}
+      BACKEND_IMAGE: ${{ needs.publish.outputs.backend_image }}
+      BACKEND_INDEX_DIGEST: ${{ needs.publish.outputs.backend_index_digest }}
+      BACKEND_AMD64_DIGEST: ${{ needs.publish.outputs.backend_amd64_digest }}
+      BACKEND_ARM64_DIGEST: ${{ needs.publish.outputs.backend_arm64_digest }}
+      FRONTEND_IMAGE: ${{ needs.publish.outputs.frontend_image }}
+      FRONTEND_INDEX_DIGEST: ${{ needs.publish.outputs.frontend_index_digest }}
+      FRONTEND_AMD64_DIGEST: ${{ needs.publish.outputs.frontend_amd64_digest }}
+      FRONTEND_ARM64_DIGEST: ${{ needs.publish.outputs.frontend_arm64_digest }}
     steps:
       - name: Log in to GHCR to read immutable image references
         uses: docker/login-action@5e57cd118135c172c3672efd75eb46360885c0ef # v3.6.0
@@ -326,7 +573,7 @@ jobs:
       - name: Set up Buildx for registry digest inspection
         uses: docker/setup-buildx-action@d7f5e7f509e45cec5c76c4d5afdd7de93d0b3df5 # v4.1.0
 
-      - name: Verify the recovery index platform set
+      - name: Verify published image digests and platform manifests
         run: |
           set -euo pipefail
           verify_digest() {
@@ -336,22 +583,34 @@ jobs:
             actual="sha256:$(docker buildx imagetools inspect "${image}@${expected}" --raw | sha256sum | cut -d ' ' -f 1)"
             test "$actual" = "$expected"
           }
-          verify_digest "$RECOVERY_IMAGE" "$RECOVERY_INDEX_DIGEST"
-          verify_digest "$RECOVERY_IMAGE" "$RECOVERY_AMD64_DIGEST"
-          verify_digest "$RECOVERY_IMAGE" "$RECOVERY_ARM64_DIGEST"
-          verify_digest "$MIGRATION_IMAGE" "$MIGRATION_DIGEST"
-          docker buildx imagetools inspect "${RECOVERY_IMAGE}@${RECOVERY_INDEX_DIGEST}" --raw > "$RUNNER_TEMP/recovery-index.json"
-          python3 - "$RUNNER_TEMP/recovery-index.json" <<'PY'
+
+          verify_index() {
+            local label="$1"
+            local image="$2"
+            local index_digest="$3"
+            local amd64_digest="$4"
+            local arm64_digest="$5"
+            local index_file="$RUNNER_TEMP/${label}-index.json"
+            verify_digest "$image" "$index_digest"
+            verify_digest "$image" "$amd64_digest"
+            verify_digest "$image" "$arm64_digest"
+            docker buildx imagetools inspect "${image}@${index_digest}" --raw > "$index_file"
+            python3 - "$index_file" "$amd64_digest" "$arm64_digest" <<'PY'
           import json, pathlib, sys
           index = json.loads(pathlib.Path(sys.argv[1]).read_text())
           descriptors = {f"{item['platform']['os']}/{item['platform']['architecture']}": item['digest']
                          for item in index.get('manifests', [])
                          if item.get('platform', {}).get('os') != 'unknown'}
-          expected = {'linux/amd64': __import__('os').environ['RECOVERY_AMD64_DIGEST'],
-                      'linux/arm64': __import__('os').environ['RECOVERY_ARM64_DIGEST']}
+          expected = {'linux/amd64': sys.argv[2], 'linux/arm64': sys.argv[3]}
           if descriptors != expected:
-              raise SystemExit(f"recovery index descriptors do not match published manifests: {descriptors}")
+              raise SystemExit(f"index descriptors do not match published platform manifests: {descriptors}")
           PY
+          }
+
+          verify_index recovery "$RECOVERY_IMAGE" "$RECOVERY_INDEX_DIGEST" "$RECOVERY_AMD64_DIGEST" "$RECOVERY_ARM64_DIGEST"
+          verify_index backend "$BACKEND_IMAGE" "$BACKEND_INDEX_DIGEST" "$BACKEND_AMD64_DIGEST" "$BACKEND_ARM64_DIGEST"
+          verify_index frontend "$FRONTEND_IMAGE" "$FRONTEND_INDEX_DIGEST" "$FRONTEND_AMD64_DIGEST" "$FRONTEND_ARM64_DIGEST"
+          verify_digest "$MIGRATION_IMAGE" "$MIGRATION_DIGEST"
           docker pull --platform linux/arm64 "${MIGRATION_IMAGE}@${MIGRATION_DIGEST}"
           test "$(docker image inspect "${MIGRATION_IMAGE}@${MIGRATION_DIGEST}" --format '{{.Os}}/{{.Architecture}}')" = linux/arm64
 
@@ -368,6 +627,108 @@ jobs:
           verify_provenance "$RECOVERY_IMAGE" "$RECOVERY_AMD64_DIGEST"
           verify_provenance "$RECOVERY_IMAGE" "$RECOVERY_ARM64_DIGEST"
           verify_provenance "$MIGRATION_IMAGE" "$MIGRATION_DIGEST"
+          verify_provenance "$BACKEND_IMAGE" "$BACKEND_INDEX_DIGEST"
+          verify_provenance "$BACKEND_IMAGE" "$BACKEND_AMD64_DIGEST"
+          verify_provenance "$BACKEND_IMAGE" "$BACKEND_ARM64_DIGEST"
+          verify_provenance "$FRONTEND_IMAGE" "$FRONTEND_INDEX_DIGEST"
+          verify_provenance "$FRONTEND_IMAGE" "$FRONTEND_AMD64_DIGEST"
+          verify_provenance "$FRONTEND_IMAGE" "$FRONTEND_ARM64_DIGEST"
           verify_sbom "$RECOVERY_IMAGE" "$RECOVERY_AMD64_DIGEST"
           verify_sbom "$RECOVERY_IMAGE" "$RECOVERY_ARM64_DIGEST"
           verify_sbom "$MIGRATION_IMAGE" "$MIGRATION_DIGEST"
+          verify_sbom "$BACKEND_IMAGE" "$BACKEND_AMD64_DIGEST"
+          verify_sbom "$BACKEND_IMAGE" "$BACKEND_ARM64_DIGEST"
+          verify_sbom "$FRONTEND_IMAGE" "$FRONTEND_AMD64_DIGEST"
+          verify_sbom "$FRONTEND_IMAGE" "$FRONTEND_ARM64_DIGEST"
+
+      - name: Persist verified immutable image references
+        env:
+          RECOVERY_IMAGE: ${{ needs.publish.outputs.recovery_image }}
+          RECOVERY_INDEX_DIGEST: ${{ needs.publish.outputs.recovery_index_digest }}
+          RECOVERY_AMD64_DIGEST: ${{ needs.publish.outputs.recovery_amd64_digest }}
+          RECOVERY_ARM64_DIGEST: ${{ needs.publish.outputs.recovery_arm64_digest }}
+          MIGRATION_IMAGE: ${{ needs.publish.outputs.migration_image }}
+          MIGRATION_DIGEST: ${{ needs.publish.outputs.migration_digest }}
+          BACKEND_IMAGE: ${{ needs.publish.outputs.backend_image }}
+          BACKEND_INDEX_DIGEST: ${{ needs.publish.outputs.backend_index_digest }}
+          BACKEND_AMD64_DIGEST: ${{ needs.publish.outputs.backend_amd64_digest }}
+          BACKEND_ARM64_DIGEST: ${{ needs.publish.outputs.backend_arm64_digest }}
+          FRONTEND_IMAGE: ${{ needs.publish.outputs.frontend_image }}
+          FRONTEND_INDEX_DIGEST: ${{ needs.publish.outputs.frontend_index_digest }}
+          FRONTEND_AMD64_DIGEST: ${{ needs.publish.outputs.frontend_amd64_digest }}
+          FRONTEND_ARM64_DIGEST: ${{ needs.publish.outputs.frontend_arm64_digest }}
+          RELEASE_REF: ${{ github.ref_name }}
+          SOURCE_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, pathlib
+
+          def image_record(name, index_digest, amd64_digest, arm64_digest):
+              image = os.environ[name]
+              return {
+                  "image": image,
+                  "indexDigest": os.environ[index_digest],
+                  "immutableReference": f"{image}@{os.environ[index_digest]}",
+                  "platformDigests": {
+                      "linux/amd64": os.environ[amd64_digest],
+                      "linux/arm64": os.environ[arm64_digest],
+                  },
+              }
+
+          recovery_image = os.environ["RECOVERY_IMAGE"]
+          recovery_index = os.environ["RECOVERY_INDEX_DIGEST"]
+          migration_image = os.environ["MIGRATION_IMAGE"]
+          migration_digest = os.environ["MIGRATION_DIGEST"]
+          backend_record = image_record("BACKEND_IMAGE", "BACKEND_INDEX_DIGEST", "BACKEND_AMD64_DIGEST", "BACKEND_ARM64_DIGEST")
+          frontend_record = image_record("FRONTEND_IMAGE", "FRONTEND_INDEX_DIGEST", "FRONTEND_AMD64_DIGEST", "FRONTEND_ARM64_DIGEST")
+          migration_record = {
+              "image": migration_image,
+              "digest": migration_digest,
+              "immutableReference": f"{migration_image}@{migration_digest}",
+              "platform": "linux/arm64",
+          }
+          manifest = {
+              "schemaVersion": 1,
+              "release": os.environ["RELEASE_REF"],
+              "sourceCommit": os.environ["SOURCE_SHA"],
+              "images": {
+                  "backend": backend_record,
+                  "frontend": frontend_record,
+                  "migrations": migration_record,
+                  "recovery": {
+                      "image": recovery_image,
+                      "indexDigest": recovery_index,
+                      "immutableReference": f"{recovery_image}@{recovery_index}",
+                      "platformDigests": {
+                          "linux/amd64": os.environ["RECOVERY_AMD64_DIGEST"],
+                          "linux/arm64": os.environ["RECOVERY_ARM64_DIGEST"],
+                      },
+                  },
+              },
+              "composeImageVariables": {
+                  "BACKEND_IMAGE": backend_record["immutableReference"],
+                  "FRONTEND_IMAGE": frontend_record["immutableReference"],
+                  "MIGRATION_IMAGE": migration_record["immutableReference"],
+              },
+          }
+          output = pathlib.Path(os.environ["RUNNER_TEMP"]) / "release-images.json"
+          output.write_text(json.dumps(manifest, indent=2) + "\n")
+
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              summary.write("## Verified Compose image variables\n\n")
+              summary.write("| Compose variable | Verified immutable image reference |\n|---|---|\n")
+              for variable, reference in manifest["composeImageVariables"].items():
+                  summary.write(f"| `{variable}` | `{reference}` |\n")
+              summary.write("\nRecovery remains a separate image:\n\n")
+              summary.write(f"`{manifest['images']['recovery']['immutableReference']}`\n")
+          print(f"Wrote {output}")
+          PY
+
+      - name: Upload verified release image manifest
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-image-manifest-${{ github.ref_name }}
+          path: ${{ runner.temp }}/release-images.json
+          if-no-files-found: error
+          retention-days: 90
