@@ -101,6 +101,7 @@ jobs:
           test -f backend/main.py
           test -f backend/requirements.txt
           test -f backend/Dockerfile.migrations
+          test -f backend/migration_state.py
           test -f backend/Dockerfile.recovery
           test -f frontend/Dockerfile.prod
           test -f frontend/Caddyfile
@@ -732,3 +733,31 @@ jobs:
           path: ${{ runner.temp }}/release-images.json
           if-no-files-found: error
           retention-days: 90
+
+  release:
+    needs: [verify]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_REF: ${{ github.ref_name }}
+    steps:
+      - name: Download verified release image manifest
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-image-manifest-${{ github.ref_name }}
+          path: ${{ runner.temp }}/release-assets
+
+      - name: Attach verified manifest to the GitHub Release
+        run: |
+          set -euo pipefail
+          manifest="$RUNNER_TEMP/release-assets/release-images.json"
+          if gh release view "$RELEASE_REF" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_REF" "$manifest" --clobber
+          else
+            gh release create "$RELEASE_REF" "$manifest" \
+              --verify-tag \
+              --title "$RELEASE_REF" \
+              --generate-notes
+          fi

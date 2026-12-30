@@ -1,14 +1,20 @@
 """Migration-path tests isolated to temporary SQLite databases."""
 
+import ast
 from pathlib import Path
 
 from alembic import command
 from alembic.config import Config
+from alembic.script import ScriptDirectory
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.engine import URL
 
+from migration_state import BASE_TABLES, REVISION_TABLES
+
 
 BASELINE = "817b22eb2329"
+AUTHOR_METADATA = "a6c4e91f2b73"
+CURRENT_HEAD = "b7f92de0a1c4"
 HEAD = "head"
 EXPECTED_BASE_TABLES = {"Author", "Collection", "Quote", "User", "quote_collection"}
 EXPECTED_TABLES = EXPECTED_BASE_TABLES | {"auth_rate_limits", "auth_sessions"}
@@ -73,6 +79,77 @@ def _migration_config(monkeypatch, database_path: Path) -> Config:
 
 def _columns(engine, table_name):
     return {column["name"] for column in inspect(engine).get_columns(table_name)}
+
+
+def _migration_relation_changes(path):
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    upgrade = next(
+        node
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef) and node.name == "upgrade"
+    )
+    created = set()
+    dropped = set()
+    for node in ast.walk(upgrade):
+        if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+            continue
+        if node.func.attr not in {"create_table", "drop_table"}:
+            continue
+        if not node.args or not isinstance(node.args[0], ast.Constant):
+            raise AssertionError(
+                f"{path.name} must use a literal table name for {node.func.attr}"
+            )
+        table_name = node.args[0].value
+        if not isinstance(table_name, str):
+            raise AssertionError(f"{path.name} has a non-string table name")
+        if node.func.attr == "create_table":
+            created.add(table_name)
+        else:
+            dropped.add(table_name)
+    return created, dropped
+
+
+def test_revision_relation_map_matches_alembic_graph_and_migration_operations():
+    backend_dir = Path(__file__).resolve().parents[1]
+    config = Config(str(backend_dir / "alembic.ini"))
+    config.set_main_option("script_location", str(backend_dir / "alembic"))
+    script = ScriptDirectory.from_config(config)
+
+    heads = script.get_heads()
+    assert len(heads) == 1, f"expected one linear migration head, found {heads}"
+
+    reverse_order = []
+    revision = heads[0]
+    while revision is not None:
+        assert revision not in reverse_order, f"migration cycle at {revision}"
+        reverse_order.append(revision)
+        current = script.get_revision(revision)
+        parent = current.down_revision
+        assert parent is None or isinstance(parent, str), (
+            f"revision {revision} has multiple parents; update relation-map test"
+        )
+        revision = parent
+    graph_order = list(reversed(reverse_order))
+
+    map_revisions = list(REVISION_TABLES)
+    assert set(map_revisions) == set(graph_order), (
+        f"revision map missing {sorted(set(graph_order) - set(map_revisions))}; "
+        f"unexpected {sorted(set(map_revisions) - set(graph_order))}"
+    )
+    assert map_revisions == graph_order, (
+        f"revision map order {map_revisions} does not match Alembic order {graph_order}"
+    )
+
+    expected_tables = set()
+    for revision in graph_order:
+        migration = script.get_revision(revision)
+        created, dropped = _migration_relation_changes(Path(migration.path))
+        expected_tables.update(created)
+        expected_tables.difference_update(dropped)
+        assert REVISION_TABLES[revision] == frozenset(expected_tables), (
+            f"relation map for {revision} does not match its migration operations"
+        )
+    assert REVISION_TABLES[graph_order[0]] == BASE_TABLES
 
 
 def _assert_current_schema(engine):
@@ -181,6 +258,62 @@ def test_existing_baseline_database_stamps_and_upgrades_preserving_rows(
         assert author[7:] == (None, None, None)
         assert quote == (51, "A representative quote", 41)
         assert user == (61, "user@example.invalid", "test-hash", "user")
+    finally:
+        engine.dispose()
+
+
+def test_existing_author_metadata_schema_stamps_and_upgrades_preserving_rows(
+    tmp_path, monkeypatch
+):
+    config = _migration_config(monkeypatch, tmp_path / "existing-a6.sqlite")
+    command.upgrade(config, AUTHOR_METADATA)
+
+    engine = create_engine(config.get_main_option("sqlalchemy.url"))
+    try:
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    'INSERT INTO "Author" (id, name, image_credit) '
+                    "VALUES (141, 'Ada Example', 'credit retained')"
+                )
+            )
+            connection.execute(
+                text(
+                    'INSERT INTO "Quote" (id, quote, author_id) '
+                    "VALUES (151, 'quote retained', 141)"
+                )
+            )
+            connection.execute(
+                text(
+                    'INSERT INTO "User" (id, email, hashed_password, role) '
+                    "VALUES (161, 'user@example.invalid', 'hash-retained', 'admin')"
+                )
+            )
+            connection.execute(text("DROP TABLE alembic_version"))
+    finally:
+        engine.dispose()
+
+    command.stamp(config, AUTHOR_METADATA)
+    command.upgrade(config, HEAD)
+
+    engine = create_engine(config.get_main_option("sqlalchemy.url"))
+    try:
+        _assert_current_schema(engine)
+        with engine.connect() as connection:
+            assert connection.execute(
+                text("SELECT version_num FROM alembic_version")
+            ).scalar_one() == CURRENT_HEAD
+            assert connection.execute(
+                text(
+                    'SELECT name, image_credit FROM "Author" WHERE id = 141'
+                )
+            ).one() == ("Ada Example", "credit retained")
+            assert connection.execute(
+                text('SELECT quote FROM "Quote" WHERE id = 151')
+            ).scalar_one() == "quote retained"
+            assert connection.execute(
+                text('SELECT role FROM "User" WHERE id = 161')
+            ).scalar_one() == "admin"
     finally:
         engine.dispose()
 

@@ -69,6 +69,10 @@ class WorkflowStructureTests(unittest.TestCase):
         actual = {(row["component"], row["platform"], row["dockerfile"], row["artifact"])
                   for row in matrix}
         self.assertEqual(actual, {
+            ("backend", "linux/amd64", "backend/Dockerfile", "backend-amd64"),
+            ("backend", "linux/arm64", "backend/Dockerfile", "backend-arm64"),
+            ("frontend", "linux/amd64", "frontend/Dockerfile.prod", "frontend-amd64"),
+            ("frontend", "linux/arm64", "frontend/Dockerfile.prod", "frontend-arm64"),
             ("recovery", "linux/amd64", "backend/Dockerfile.recovery", "recovery-amd64"),
             ("recovery", "linux/arm64", "backend/Dockerfile.recovery", "recovery-arm64"),
             ("migrations", "linux/arm64", "backend/Dockerfile.migrations", "migrations-arm64"),
@@ -77,7 +81,7 @@ class WorkflowStructureTests(unittest.TestCase):
                             for s in self.release["jobs"]["build"]["steps"]))
         for s in self.release["jobs"]["build"]["steps"]:
             if "docker/build-push-action@" in s.get("uses", ""):
-                self.assertEqual(s["with"]["context"], "backend")
+                self.assertIn(s["with"]["context"], {"backend", "${{ matrix.context }}"})
                 self.assertEqual(s["with"]["push"], "false")
 
     def test_registry_digests_are_raw_manifest_hashes_and_used_consistently(self):
@@ -85,12 +89,17 @@ class WorkflowStructureTests(unittest.TestCase):
         publish_run = next(s["run"] for s in jobs["publish"]["steps"] if s.get("id") == "publish")
         self.assertIn('imagetools inspect "$reference" --raw | sha256sum', publish_run)
         self.assertNotIn(".Manifest.Digest", publish_run)
-        for output in ("recovery_amd64_digest", "recovery_arm64_digest", "recovery_index_digest", "migration_digest"):
+        for output in (
+            "recovery_amd64_digest", "recovery_arm64_digest", "recovery_index_digest",
+            "migration_digest", "backend_amd64_digest", "backend_arm64_digest",
+            "backend_index_digest", "frontend_amd64_digest", "frontend_arm64_digest",
+            "frontend_index_digest",
+        ):
             self.assertIn(f"{output}=$(manifest_digest", publish_run)
-            self.assertIn(f"{output}: ${{{{ steps.publish.outputs.{output} }}}}", jobs["publish"]["outputs"].values()) if False else None
+            self.assertIn(f"steps.publish.outputs.{output}", str(jobs["publish"]["outputs"]))
         verify_run = "\n".join(s.get("run", "") for s in jobs["verify"]["steps"])
         self.assertIn('imagetools inspect "${image}@${expected}" --raw | sha256sum', verify_run)
-        self.assertIn('verify_digest "$RECOVERY_IMAGE" "$RECOVERY_INDEX_DIGEST"', verify_run)
+        self.assertIn('verify_index recovery "$RECOVERY_IMAGE" "$RECOVERY_INDEX_DIGEST"', verify_run)
         self.assertIn('verify_digest "$MIGRATION_IMAGE" "$MIGRATION_DIGEST"', verify_run)
         self.assertIn('verify_provenance "$RECOVERY_IMAGE" "$RECOVERY_INDEX_DIGEST"', verify_run)
 
@@ -110,16 +119,18 @@ class WorkflowStructureTests(unittest.TestCase):
         verify = "\n".join(s.get("run", "") for s in self.release["jobs"]["verify"]["steps"])
         self.assertIn("RECOVERY_AMD64_DIGEST", verify)
         self.assertIn("RECOVERY_ARM64_DIGEST", verify)
-        self.assertIn("recovery index descriptors do not match published manifests", verify)
-        self.assertIn("verify_digest \"$RECOVERY_IMAGE\" \"$RECOVERY_AMD64_DIGEST\"", verify)
-        self.assertIn("verify_digest \"$RECOVERY_IMAGE\" \"$RECOVERY_ARM64_DIGEST\"", verify)
+        self.assertIn("index descriptors do not match published platform manifests", verify)
+        self.assertIn(
+            'verify_index recovery "$RECOVERY_IMAGE" "$RECOVERY_INDEX_DIGEST" '
+            '"$RECOVERY_AMD64_DIGEST" "$RECOVERY_ARM64_DIGEST"', verify
+        )
 
     def test_sbom_attestation_and_exact_verification_identity(self):
         attest = self.release["jobs"]["attest"]["steps"]
         sboms = [s for s in attest if "anchore/sbom-action@" in s.get("uses", "")]
         attestations = [s for s in attest if "actions/attest@" in s.get("uses", "")]
-        self.assertEqual(len(sboms), 3)
-        self.assertEqual(len(attestations), 7)
+        self.assertEqual(len(sboms), 7)
+        self.assertEqual(len(attestations), 17)
         for step in sboms:
             self.assertEqual(step["with"]["format"], "spdx-json")
         for step in attestations:
@@ -131,6 +142,34 @@ class WorkflowStructureTests(unittest.TestCase):
             self.assertIn(flag + " " + value, run)
         self.assertIn("https://spdx.dev/Document/v2.3", run)
         self.assertIn("https://slsa.dev/provenance/v1", run)
+
+    def test_verified_manifest_is_retained_and_attached_only_after_verification(self):
+        jobs = self.release["jobs"]
+        verify = jobs["verify"]
+        upload_artifact = next(
+            step for step in verify["steps"]
+            if step.get("uses", "").startswith("actions/upload-artifact@")
+            and step.get("with", {}).get("name", "").startswith("release-image-manifest-")
+        )
+        self.assertEqual(upload_artifact["with"]["retention-days"], "90")
+        release = jobs["release"]
+        self.assertEqual(release["needs"], ["verify"])
+        self.assertEqual(release["permissions"]["contents"], "write")
+        download = next(
+            step for step in release["steps"]
+            if step.get("uses", "").startswith("actions/download-artifact@")
+        )
+        self.assertEqual(download["with"]["name"], upload_artifact["with"]["name"])
+        attach = next(step for step in release["steps"] if "gh release" in step.get("run", ""))
+        self.assertIn("gh release upload", attach["run"])
+        self.assertIn("gh release create", attach["run"])
+        self.assertIn("--verify-tag", attach["run"])
+        verify_steps = verify["steps"]
+        manifest_step = next(i for i, step in enumerate(verify_steps)
+                             if "release-images.json" in step.get("run", ""))
+        upload_step = next(i for i, step in enumerate(verify_steps)
+                           if step is upload_artifact)
+        self.assertGreater(upload_step, manifest_step)
 
 
 if __name__ == "__main__":
