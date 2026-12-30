@@ -19,7 +19,7 @@ RUN pip install --no-cache-dir --no-deps --require-hashes \
     && pip check \
     && rm /tmp/requirements-migrations.lock
 
-COPY --chown=0:0 alembic.ini base.py database_identity.py models.py ./
+COPY --chown=0:0 alembic.ini base.py database_identity.py migration_state.py models.py ./
 COPY --chown=0:0 alembic/env.py ./alembic/env.py
 COPY --chown=0:0 alembic/versions/ ./alembic/versions/
 

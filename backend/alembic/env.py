@@ -2,10 +2,12 @@ import os
 from logging.config import fileConfig
 
 from alembic import context
+from alembic.script import ScriptDirectory
 from sqlalchemy import engine_from_config, pool, text
 
 from base import Base
 from database_identity import validate_runtime_migration_urls
+from migration_state import REVISION_TABLES
 import models  # noqa: F401 ensures all mapped tables are registered
 
 config = context.config
@@ -54,6 +56,87 @@ _RUNTIME_ACL_POLICY = {
 def _include_name(name, type_, parent_names):
     """Keep Alembic's bookkeeping table out of application autogeneration."""
     return not (type_ == "table" and name == _ALEMBIC_VERSION_TABLE)
+
+
+def _validate_relation_state(connection, revision=None, *, require_complete=False):
+    """Validate migration-role ownership for the schema at ``revision``.
+
+    An unversioned adoption candidate may contain any subset of the known
+    migration-managed relations, so only allowlisted names and ownership are
+    checked before stamping. Once a revision is recorded, require the exact
+    relation set for that revision. This prevents a stamp from claiming a
+    schema that is missing earlier migration objects.
+    """
+    all_tables = set(_RUNTIME_ACL_POLICY["tables"]) | {_ALEMBIC_VERSION_TABLE}
+    all_sequences = set(_RUNTIME_ACL_POLICY["sequences"])
+    relations = connection.execute(
+        text(
+            "SELECT c.relname, c.relkind, pg_get_userbyid(c.relowner) AS owner "
+            "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+            "WHERE n.nspname = :schema AND c.relkind IN ('r','p','v','m','f','S')"
+        ),
+        {"schema": _MIGRATION_SCHEMA},
+    ).mappings().all()
+    table_names = {
+        row["relname"]
+        for row in relations
+        if row["relkind"] in ("r", "p", "v", "m", "f")
+    }
+    sequence_names = {row["relname"] for row in relations if row["relkind"] == "S"}
+
+    unknown_tables = table_names - all_tables
+    unknown_sequences = sequence_names - all_sequences
+    if unknown_tables or unknown_sequences:
+        details = []
+        if unknown_tables:
+            details.append("unlisted tables: " + ", ".join(sorted(unknown_tables)))
+        if unknown_sequences:
+            details.append(
+                "unlisted sequences: " + ", ".join(sorted(unknown_sequences))
+            )
+        raise RuntimeError("PostgreSQL migration relation mismatch: " + "; ".join(details))
+
+    expected_tables = None
+    if require_complete:
+        expected_tables = all_tables
+    elif revision is not None:
+        if revision not in REVISION_TABLES:
+            raise RuntimeError(
+                f"PostgreSQL migration state has unsupported revision {revision!r}"
+            )
+        expected_tables = set(REVISION_TABLES[revision]) | {_ALEMBIC_VERSION_TABLE}
+
+    if expected_tables is not None:
+        missing_tables = expected_tables - table_names
+        unexpected_tables = table_names - expected_tables
+        missing_sequences = all_sequences - sequence_names
+        if missing_tables or unexpected_tables or missing_sequences:
+            details = []
+            if missing_tables:
+                details.append("missing tables: " + ", ".join(sorted(missing_tables)))
+            if unexpected_tables:
+                details.append(
+                    "tables inconsistent with revision: "
+                    + ", ".join(sorted(unexpected_tables))
+                )
+            if missing_sequences:
+                details.append(
+                    "missing sequences: " + ", ".join(sorted(missing_sequences))
+                )
+            raise RuntimeError(
+                "PostgreSQL migration relation mismatch: " + "; ".join(details)
+            )
+
+    wrong_owners = sorted(
+        f"{row['relname']} (owner {row['owner']})"
+        for row in relations
+        if row["owner"] != _MIGRATION_ROLE
+    )
+    if wrong_owners:
+        raise RuntimeError(
+            "Migration role must own ACL-managed relations: "
+            + ", ".join(wrong_owners)
+        )
 
 
 def _role_has_memberships(connection, role_name):
@@ -172,56 +255,9 @@ def _sync_runtime_privileges(connection):
         return
 
     _validate_migration_context(connection)
+    _validate_relation_state(connection, require_complete=True)
     preparer = connection.dialect.identifier_preparer
     quoted_schema = preparer.quote(_MIGRATION_SCHEMA)
-
-    relations = connection.execute(
-        text(
-            "SELECT c.relname, c.relkind, pg_get_userbyid(c.relowner) AS owner "
-            "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
-            "WHERE n.nspname = :schema AND c.relkind IN ('r','p','v','m','f','S')"
-        ),
-        {"schema": _MIGRATION_SCHEMA},
-    ).mappings().all()
-    table_names = {
-        row["relname"] for row in relations if row["relkind"] in ("r", "p", "v", "m", "f")
-    }
-    sequence_names = {row["relname"] for row in relations if row["relkind"] == "S"}
-    expected_tables = set(_RUNTIME_ACL_POLICY["tables"]) | {
-        _ALEMBIC_VERSION_TABLE
-    }
-    expected_sequences = set(_RUNTIME_ACL_POLICY["sequences"])
-    unknown_tables = table_names - expected_tables
-    unknown_sequences = sequence_names - expected_sequences
-    missing_tables = expected_tables - table_names
-    missing_sequences = expected_sequences - sequence_names
-    if unknown_tables or unknown_sequences or missing_tables or missing_sequences:
-        details = []
-        if unknown_tables:
-            details.append("unlisted tables: " + ", ".join(sorted(unknown_tables)))
-        if unknown_sequences:
-            details.append(
-                "unlisted sequences: " + ", ".join(sorted(unknown_sequences))
-            )
-        if missing_tables:
-            details.append("missing tables: " + ", ".join(sorted(missing_tables)))
-        if missing_sequences:
-            details.append(
-                "missing sequences: " + ", ".join(sorted(missing_sequences))
-            )
-        raise RuntimeError("PostgreSQL runtime ACL allowlist mismatch: " + "; ".join(details))
-
-    wrong_owners = sorted(
-        f"{row['relname']} (owner {row['owner']})"
-        for row in relations
-        if row["relname"] in expected_tables | expected_sequences
-        and row["owner"] != _MIGRATION_ROLE
-    )
-    if wrong_owners:
-        raise RuntimeError(
-            "Migration role must own ACL-managed relations: "
-            + ", ".join(wrong_owners)
-        )
 
     for table, columns in _RUNTIME_ACL_POLICY["columns"].items():
         actual_columns = set(
@@ -358,8 +394,26 @@ def run_migrations_online():
         with context.begin_transaction():
             if connection.dialect.name == "postgresql":
                 _validate_migration_context(connection)
+                _validate_relation_state(
+                    connection, context.get_context().get_current_revision()
+                )
             context.run_migrations()
-            _sync_runtime_privileges(connection)
+            if connection.dialect.name == "postgresql":
+                migration_context = context.get_context()
+                current_heads = set(migration_context.get_current_heads())
+                script_heads = set(ScriptDirectory.from_config(config).get_heads())
+                if current_heads == script_heads:
+                    _sync_runtime_privileges(connection)
+                else:
+                    if len(current_heads) > 1:
+                        raise RuntimeError(
+                            "PostgreSQL ACL synchronization requires a single "
+                            "current migration revision before the script head"
+                        )
+                    current_revision = (
+                        next(iter(current_heads)) if current_heads else None
+                    )
+                    _validate_relation_state(connection, current_revision)
 
 
 if context.is_offline_mode():

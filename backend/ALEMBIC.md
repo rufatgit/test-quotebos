@@ -111,12 +111,42 @@ creates the baseline schema and applies all child revisions.
 
 For an existing database already recorded at the current Alembic head,
 `upgrade head` is a no-op. Before adopting a database without an Alembic version
-record, inspect its complete schema and verify it matches a known revision.
-If the schema exactly matches the pre-drift baseline, explicitly stamp
-`817b22eb2329`, verify the version record, then run `upgrade head`. If it does
-not match a known revision, stop and reconcile it before adoption. This local
-development database was previously adopted and is at `a6c4e91f2b73`; production
-must be inspected independently and must never be inferred from development.
+record, inspect its complete schema and verify it exactly matches a known
+revision. Do not infer the revision from the application version or from a
+different environment. If the schema matches the pre-drift baseline, stamp
+`817b22eb2329`. If it already includes the author metadata and `User.role`
+changes, and matches that revision in full, stamp `a6c4e91f2b73` instead. For
+example, from the production Compose project:
+
+```powershell
+docker compose -f docker-compose.prod.yml --profile migrations run --rm migrate stamp a6c4e91f2b73
+```
+
+Before stamping, both required roles must exist, the command must connect as
+`quotivus_migrator`, and every existing migration-managed table and sequence
+must be owned by `quotivus_migrator`. An operator must compare the complete
+schema—columns, types, defaults, constraints, indexes, sequences, and ownership—
+with the selected revision before stamping. The runner independently validates
+the exact relation set and ownership for the selected revision; it does not
+replace that full schema comparison. A stamp records migration history only; it
+does not create or alter application tables.
+
+Intermediate revisions intentionally do not run the complete runtime ACL
+synchronization. The runner validates migration-role requirements and the
+relation set and ownership for the recorded revision, then defers the complete
+ACL policy until the database reaches the current script head. This permits a
+verified `a6c4e91f2b73` schema to be adopted before `auth_rate_limits` and
+`auth_sessions` exist. After a successful stamp, verify that
+`public.alembic_version` contains exactly `a6c4e91f2b73`, then run the normal
+documented `upgrade head` command. That upgrade creates the pending auth tables
+and applies the full runtime ACL policy in the same PostgreSQL transaction. If
+the final relation or ownership checks fail, the upgrade transaction rolls
+back; stop and reconcile the reported condition before retrying.
+
+If the schema does not exactly match a known revision, stop and reconcile it
+before adoption. This local development database was previously adopted and is
+at `a6c4e91f2b73`; production must be inspected independently and must never be
+inferred from development.
 
 If the migration runner fails, its non-zero exit status must stop the deployment
 before the API is updated. Review the error, current revision, and database

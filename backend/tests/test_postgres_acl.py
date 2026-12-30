@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.engine import URL, make_url
 from sqlalchemy.exc import DBAPIError
 
@@ -22,6 +22,8 @@ import models
 RUNTIME_ROLE = "quotivus_runtime"
 MIGRATION_ROLE = "quotivus_migrator"
 MEMBERSHIP_ROLE = "quotivus_acl_test_membership_parent"
+REVISION_A6 = "a6c4e91f2b73"
+REVISION_HEAD = "b7f92de0a1c4"
 # Credentials used only by the disposable PostgreSQL integration-test cluster.
 TEST_ROLE_PASSWORD = "quotivus-test-role-password"
 EXPECTED_TABLES = {
@@ -335,6 +337,234 @@ def test_migration_role_without_memberships_can_upgrade(
         assert revision == "b7f92de0a1c4"
     finally:
         engine.dispose()
+
+
+def _create_a6_schema_with_rows(config, migrator_url):
+    command.upgrade(config, REVISION_A6)
+    engine = create_engine(migrator_url)
+    try:
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    'INSERT INTO "Author" (id, name, image_credit) '
+                    "VALUES (101, 'Adoption Author', 'kept')"
+                )
+            )
+            connection.execute(
+                text(
+                    'INSERT INTO "Quote" (id, quote, author_id) '
+                    "VALUES (201, 'kept quote', 101)"
+                )
+            )
+            connection.execute(
+                text(
+                    'INSERT INTO "Collection" (id, title) '
+                    "VALUES (301, 'Adoption Collection')"
+                )
+            )
+            connection.execute(
+                text(
+                    'INSERT INTO "User" (id, email, hashed_password, role) '
+                    "VALUES (401, 'adoption@example.invalid', 'kept-hash', 'admin')"
+                )
+            )
+            connection.execute(
+                text(
+                    'INSERT INTO quote_collection (quote_id, collection_id) '
+                    "VALUES (201, 301)"
+                )
+            )
+    finally:
+        engine.dispose()
+
+
+def _existing_table_counts(connection):
+    return {
+        table: connection.execute(text(f'SELECT count(*) FROM "{table}"')).scalar_one()
+        for table in ("Author", "Quote", "User", "Collection", "quote_collection")
+    }
+
+
+def test_existing_a6_schema_can_be_stamped_before_auth_tables_exist(
+    postgres_admin_url, pg_database, monkeypatch
+):
+    backend_dir = Path(__file__).resolve().parents[1]
+    migrator_url = _database_url(postgres_admin_url, pg_database, MIGRATION_ROLE)
+    config = _migration_config(monkeypatch, backend_dir, migrator_url)
+    _create_a6_schema_with_rows(config, migrator_url)
+
+    engine = _admin_connection(postgres_admin_url, pg_database)
+    try:
+        with engine.connect() as connection:
+            assert connection.execute(
+                text("SELECT to_regclass('public.auth_rate_limits') IS NULL")
+            ).scalar_one()
+            assert connection.execute(
+                text("SELECT to_regclass('public.auth_sessions') IS NULL")
+            ).scalar_one()
+            assert all(
+                not _has_table_privilege(connection, table, privilege)
+                for table in ("Author", "Quote", "User", "Collection", "quote_collection")
+                for privilege in ("SELECT", "INSERT", "UPDATE", "DELETE")
+            )
+            expected_counts = _existing_table_counts(connection)
+        assert expected_counts == {
+            "Author": 1,
+            "Quote": 1,
+            "User": 1,
+            "Collection": 1,
+            "quote_collection": 1,
+        }
+    finally:
+        engine.dispose()
+
+    # Simulate the inspected production schema: application objects are at a6,
+    # but the Alembic bookkeeping table has not been created yet.
+    migration_engine = create_engine(migrator_url)
+    try:
+        with migration_engine.begin() as connection:
+            connection.execute(text("DROP TABLE alembic_version"))
+    finally:
+        migration_engine.dispose()
+
+    command.stamp(config, REVISION_A6)
+
+    engine = _admin_connection(postgres_admin_url, pg_database)
+    try:
+        with engine.connect() as connection:
+            assert connection.execute(
+                text("SELECT version_num FROM alembic_version")
+            ).scalar_one() == REVISION_A6
+            assert connection.execute(
+                text("SELECT to_regclass('public.auth_rate_limits') IS NULL")
+            ).scalar_one()
+            assert connection.execute(
+                text("SELECT to_regclass('public.auth_sessions') IS NULL")
+            ).scalar_one()
+            assert _existing_table_counts(connection) == expected_counts
+            assert all(
+                not _has_table_privilege(connection, table, privilege)
+                for table in ("Author", "Quote", "User", "Collection", "quote_collection")
+                for privilege in ("SELECT", "INSERT", "UPDATE", "DELETE")
+            )
+    finally:
+        engine.dispose()
+
+
+def test_a6_adoption_rejects_existing_relations_not_owned_by_migrator(
+    postgres_admin_url, pg_database, monkeypatch
+):
+    backend_dir = Path(__file__).resolve().parents[1]
+    migrator_url = _database_url(postgres_admin_url, pg_database, MIGRATION_ROLE)
+    config = _migration_config(monkeypatch, backend_dir, migrator_url)
+    command.upgrade(config, REVISION_A6)
+
+    migration_engine = create_engine(migrator_url)
+    try:
+        with migration_engine.begin() as connection:
+            connection.execute(text("DROP TABLE alembic_version"))
+    finally:
+        migration_engine.dispose()
+
+    admin_engine = _admin_connection(postgres_admin_url, pg_database)
+    try:
+        with admin_engine.begin() as connection:
+            admin_role = connection.execute(
+                text("SELECT quote_ident(current_user)")
+            ).scalar_one()
+            connection.exec_driver_sql(
+                f'ALTER TABLE public."Author" OWNER TO {admin_role}'
+            )
+    finally:
+        admin_engine.dispose()
+
+    with pytest.raises(RuntimeError, match="Migration role must own ACL-managed relations"):
+        command.stamp(config, REVISION_A6)
+
+    admin_engine = _admin_connection(postgres_admin_url, pg_database)
+    try:
+        with admin_engine.connect() as connection:
+            assert connection.execute(
+                text("SELECT to_regclass('public.alembic_version') IS NULL")
+            ).scalar_one()
+    finally:
+        admin_engine.dispose()
+
+
+def test_upgrade_from_a6_creates_auth_tables_then_syncs_complete_acl(
+    postgres_admin_url, pg_database, monkeypatch
+):
+    backend_dir = Path(__file__).resolve().parents[1]
+    migrator_url = _database_url(postgres_admin_url, pg_database, MIGRATION_ROLE)
+    config = _migration_config(monkeypatch, backend_dir, migrator_url)
+    _create_a6_schema_with_rows(config, migrator_url)
+
+    engine = _admin_connection(postgres_admin_url, pg_database)
+    try:
+        with engine.connect() as connection:
+            before_counts = _existing_table_counts(connection)
+            assert connection.execute(
+                text("SELECT version_num FROM alembic_version")
+            ).scalar_one() == REVISION_A6
+    finally:
+        engine.dispose()
+
+    command.upgrade(config, "head")
+
+    engine = _admin_connection(postgres_admin_url, pg_database)
+    try:
+        with engine.connect() as connection:
+            assert connection.execute(
+                text("SELECT version_num FROM alembic_version")
+            ).scalar_one() == REVISION_HEAD
+            assert _existing_table_counts(connection) == before_counts
+            _assert_runtime_table_policy(connection)
+
+            tables = set(
+                inspect(connection).get_table_names(schema="public")
+            )
+            assert {"auth_rate_limits", "auth_sessions"} <= tables
+            indexes = {
+                row["name"] for row in inspect(connection).get_indexes("auth_rate_limits")
+            }
+            assert indexes == {"ix_auth_rate_limits_expires_at"}
+            indexes = {
+                row["name"] for row in inspect(connection).get_indexes("auth_sessions")
+            }
+            assert indexes == {
+                "ix_auth_sessions_user_id",
+                "ix_auth_sessions_expires_at",
+                "ix_auth_sessions_activity",
+                "ix_auth_sessions_active_user",
+            }
+            foreign_keys = inspect(connection).get_foreign_keys("auth_sessions")
+            assert len(foreign_keys) == 1
+            assert foreign_keys[0]["referred_table"] == "User"
+            assert foreign_keys[0]["options"]["ondelete"] == "CASCADE"
+            owners = connection.execute(
+                text(
+                    "SELECT c.relname, pg_get_userbyid(c.relowner) "
+                    "FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
+                    "WHERE n.nspname='public' AND c.relkind IN ('r','S')"
+                )
+            ).all()
+            assert owners
+            assert all(owner == MIGRATION_ROLE for _, owner in owners)
+    finally:
+        engine.dispose()
+
+
+def test_final_acl_sync_fails_if_required_tables_are_missing(
+    postgres_admin_url, pg_database, monkeypatch
+):
+    backend_dir = Path(__file__).resolve().parents[1]
+    migrator_url = _database_url(postgres_admin_url, pg_database, MIGRATION_ROLE)
+    config = _migration_config(monkeypatch, backend_dir, migrator_url)
+
+    with pytest.raises(RuntimeError, match="missing tables:.*auth_rate_limits.*auth_sessions"):
+        command.stamp(config, "head")
+
+    _assert_no_migration_objects(postgres_admin_url, pg_database)
 
 
 @pytest.mark.parametrize(
